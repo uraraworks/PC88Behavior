@@ -61,11 +61,11 @@ class FDC:
             self.results.extend((0, 0, 0, *packet[2:6]))
 
 
-def invoke(rom, entry, bc=0xA500, de=0x235A, hl=0x6543, peer=None):
+def invoke(rom, entry, bc=0xA500, de=0x235A, hl=0x6543, peer=None, flags=0xFF):
     cpu = CPU(rom, peer)
     for index, pair in ((0, bc), (2, de), (4, hl)):
         cpu.put_pair(index, pair)
-    cpu.r[7], cpu.f = 0x81, 0xFF
+    cpu.r[7], cpu.f = 0x81, flags
     cpu.push(0x7000)
     cpu.run(entry, 0x7000)
     assert cpu.sp == 0x7FFE, '入口のスタック復元失敗'
@@ -195,7 +195,7 @@ def check_read_retry(rom, labels):
             assert cpu.r[7] == 0
 
 
-def check_request_return(rom, labels):
+def check_request_return(rom, labels, offset=0):
     # JP/CALLのいずれも呼出し元のスタックを破棄して要求待ちへ入る。
     # 活性フラグが立った場合もSP復帰を検証する。次要求は別途未検証。
     for active in (0, 1):
@@ -203,7 +203,7 @@ def check_request_return(rom, labels):
             cpu = CPU(rom, Peer())
             cpu.mem[sub.ENTRY_REQUEST_ACTIVE] = active
             cpu.sp = 0x7FFE
-            cpu.mem[0x7100:0x7103] = bytes((0xC3 if mode == 'JP' else 0xCD, 0xC1, 0))
+            cpu.mem[0x7100:0x7103] = bytes((0xC3 if mode == 'JP' else 0xCD, 0xC1 + offset, 0))
             cpu.run(0x7100, labels['_request_wait_atn'])
             assert cpu.sp == sub.STACK
 
@@ -212,6 +212,13 @@ def main():
     rom, used = sub.build()
     labels = sub._LAST_ASM.labels
     check_request_return(rom, labels)
+    # 入口+1で公開復帰を飛ばしても、SPの再設定が失われることを検出する。
+    try:
+        check_request_return(rom, labels, offset=1)
+    except (AssertionError, RuntimeError):
+        pass
+    else:
+        raise AssertionError('00C1の入口+1故障を検出できない')
     broken = bytearray(rom)
     broken[0xC2:0xC4] = labels['SUB_REQUEST_RETURN'].to_bytes(2, 'little')
     try:
@@ -252,6 +259,11 @@ def main():
         assert cpu.pair(4) == 0x6543 and cpu.f == 0x44
         assert cpu.r[7] == (8 if entry == 0x35B else 0)
         assert cpu.outputs == ([(0xF7, 8)] if entry == 0x35B else [])
+    # 035Bの+1はXOR Aを飛ばすが、F7出力と書込みは正常に見える。
+    # 実走側と同じ入力F=01と正常F=44を比較して欠落を捉える。
+    assert invoke(rom, 0x35B, flags=1).f == 0x44
+    cpu = invoke(rom, 0x35C, flags=1)
+    assert cpu.f != 0x44, '035Bの入口+1故障を検出できない'
     for result, af in (((0, 0, 0, 1, 0, 1, 1), (0, 0x54)),
                        ((0x40, 0, 0, 1, 0, 1, 1), (0x40, 0x01))):
         peer = FDC()

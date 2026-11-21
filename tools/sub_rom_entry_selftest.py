@@ -609,6 +609,9 @@ def validate(entry, done, report, events, value, flags, d=0x23, c=0, sector=1,
         assert report[12:14] == bytes((0x44,0))
         assert not any(p in (0xf7,0xf8,0xfa,0xfb) for _,p,_,_ in events)
     if entry == 0x35b:
+        # 自作ROMは入口でXOR Aを実行する。+1でこれを飛ばすとFが入力値のまま残る。
+        # Fの一般的な公式規約ではなく、既知入力に対する自作版の回帰検査。
+        assert report[12] == 0x44, '035B: F不一致'
         outputs = [v for d,p,v,_ in events if d == 'OUT' and p == 0xf7]
         assert outputs == [report[13]]
         assert report[14] != 0xa5  # 書込値の関係そのものは仕様未確定
