@@ -1,0 +1,15 @@
+--- a/src/pc88main.c
++++ b/src/pc88main.c
+@@ -3260,6 +3260,12 @@
+                 (p >= main_high_ram && p < main_high_ram + 0x1000);
+     }
+     q88h_main_read_note(addr, is_main);
++    if (addr < 0x8000) {
++      const byte *p = addr < 0x6000 ? read_mem_0000_5fff : read_mem_6000_7fff;
++      is_main = (p >= main_ram && p < main_ram + 0x10000) ||
++                (p >= main_high_ram && p < main_high_ram + 0x1000);
++    }
++    q88h_boot_read_note(q88h_instr_pc, addr, is_main);
+   }
+   q88h_main_event_record('R', addr, v );
+ 

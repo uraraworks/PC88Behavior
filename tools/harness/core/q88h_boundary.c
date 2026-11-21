@@ -66,6 +66,44 @@ int retro_q88h_main_read_close(void)
   return !failed;
 }
 
+/* 起動コードによるデータ読み。値は受け取らない。 */
+typedef struct { uint64_t count, first; } boot_read_row;
+static boot_read_row boot_rows[65536];
+static FILE *boot_file;
+static uint16_t boot_pc_first, boot_pc_last;
+static uint64_t boot_seq, boot_saturated;
+static int boot_fault;
+int retro_q88h_boot_read_open(const char *path, uint16_t first, uint16_t last)
+{
+  boot_file = fopen(path, "w");
+  if (!boot_file) return 0;
+  memset(boot_rows, 0, sizeof(boot_rows));
+  boot_pc_first = first; boot_pc_last = last; boot_seq = boot_saturated = 0;
+  boot_fault = getenv("Q88H_BOOT_READ_FAULT") != NULL;
+  return 1;
+}
+void q88h_boot_read_note(uint16_t pc, uint16_t addr, int is_main)
+{
+  boot_read_row *row;
+  if (!boot_file || boot_fault || mr_operand || !is_main || pc < boot_pc_first || pc > boot_pc_last) return;
+  row = &boot_rows[addr];
+  if (boot_seq != UINT64_MAX) ++boot_seq; else ++boot_saturated;
+  if (!row->count) row->first = boot_seq;
+  if (row->count != UINT64_MAX) ++row->count; else ++boot_saturated;
+}
+int retro_q88h_boot_read_close(void)
+{
+  unsigned i; int failed;
+  if (!boot_file) return 0;
+  for (i = 0; i < 65536; ++i)
+    if (boot_rows[i].count)
+      fprintf(boot_file, "%04X %" PRIu64 " %" PRIu64 "\n", i, boot_rows[i].count, boot_rows[i].first);
+  if (boot_saturated) fprintf(boot_file, "# counter saturated\n");
+  failed = ferror(boot_file); if (fclose(boot_file)) failed = 1;
+  boot_file = NULL;
+  return !failed;
+}
+
 void q88h_timeline_main_rom(int is_main) { tl_main_rom = is_main; }
 int retro_q88h_timeline_open(const char *path, uint64_t limit)
 {

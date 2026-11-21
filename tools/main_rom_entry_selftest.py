@@ -971,6 +971,21 @@ def main():
                 pass
             else:
                 raise AssertionError('配置検査が入口+1を見逃した')
+            if address == 0x37CC:
+                # 配置故障の検査とは別に、送信を残して AF 保存だけを壊す。
+                # 入口即RETでは全レジスタ保存と同じ戻り値になりうる。
+                mutated = bytearray(code)
+                entry = obj.labels['ENTRY_37CC']
+                assert mutated[entry] == 0xF5 and mutated[entry+4] == 0xF1
+                mutated[entry] = mutated[entry+4] = 0x00
+                (broken/'N88.ROM').write_bytes(mutated)
+                observed = execute(work, broken, disk, 'fault-37cc-af')
+                try:
+                    check_registers(observed)
+                except AssertionError as exc:
+                    assert 'D8B0' in str(exc) or 'D8D0' in str(exc), str(exc)
+                    continue
+                raise AssertionError('37CC: AF保存故障を見逃した')
             if address == 0x35CE:
                 observed = execute(work, broken, ring_disk(work), 'fault-35ce', keyboard=((9,6),))
                 try:
@@ -987,7 +1002,7 @@ def main():
                     continue
                 raise AssertionError('3080: 入口故障を見逃した')
             assert observed.get(0xDFFF) != 0xA5, f'{address:04X}: 故障を実走で見逃した'
-        print('PASS: 全9入口+1の故障を配置検査・実走で拒否', flush=True)
+        print('PASS: 全9入口+1の配置故障と各入口の実走故障を拒否', flush=True)
         keyboard_cases(work, rom, obj, code)
         ring_cases(work, rom, obj, code)
         screen_cases(work, rom, obj, code)

@@ -151,6 +151,10 @@ void q88h_main_read_note(uint16_t addr, int is_main);
 void q88h_main_read_operand(int active);
 
 
+int retro_q88h_boot_read_open(const char *path, uint16_t first, uint16_t last);
+int retro_q88h_boot_read_close(void);
+void q88h_boot_read_note(uint16_t pc, uint16_t addr, int is_main);
+
 #ifdef __cplusplus
 }
 #endif

@@ -178,6 +178,8 @@ static void           (*p_memlog_set_range)(uint32_t, uint32_t);
 static bool            g_memlog_available = false;
 
 /* ROM 境界の横断記録（ゴールB）。無いコアでは黙って機能を落とす。 */
+static int (*p_boot_read_open)(const char *, uint16_t, uint16_t);
+static int (*p_boot_read_close)(void);
 static int (*p_main_read_open)(const char *, uint32_t, uint32_t, uint32_t);
 static int (*p_main_read_close)(void);
 static void (*p_main_read_frame)(uint32_t);
@@ -965,6 +967,8 @@ static bool load_core(const char *path)
     *(void **)(&p_srr) = dlsym(h, "retro_q88h_sub_rom_read");
     *(void **)(&p_srr_reset) = dlsym(h, "retro_q88h_sub_rom_read_reset");
     *(void **)(&p_srr_config) = dlsym(h, "retro_q88h_sub_rom_read_config");
+    *(void **)(&p_boot_read_open) = dlsym(h, "retro_q88h_boot_read_open");
+    *(void **)(&p_boot_read_close) = dlsym(h, "retro_q88h_boot_read_close");
     *(void **)(&p_main_read_open) = dlsym(h, "retro_q88h_main_read_open");
     *(void **)(&p_main_read_close) = dlsym(h, "retro_q88h_main_read_close");
     *(void **)(&p_main_read_frame) = dlsym(h, "retro_q88h_main_read_frame");
@@ -1789,6 +1793,7 @@ static void usage(void)
         "                   [--sub-cpu-mode 0|1|2]\n"
         "                   [--int-log FILE] [--int-log-from-frame FRAME] [--font-log FILE]\n"
         "                   [--screenshot FILE.ppm] [--frame-hash-every N --frame-hash-log FILE]\n"
+        "                   [--boot-code-ram-read-log FILE] [--boot-code-pc-range C000-FFFF]\n"
         "                   [--main-rom-ram-read-log FILE] [--main-rom-ram-read-window START-END] [--main-rom-ram-read-limit N]\n"
         "                   [--boundary-log FILE] [--boundary-timeline FILE] [--boundary-timeline-limit N] [--sub-boundary-log FILE] [--sub-read-log FILE]\n"
         "                   [--main-event-log FILE] [--main-event-from-frame N] [--sub-event-log FILE] [--sub-reg-log FILE] [--sub-snapshot FILE --sub-snapshot-at-fc N]\n"
@@ -1912,6 +1917,9 @@ int main(int argc, char **argv)
     const char *b92_path = NULL;
     unsigned b92_entry = 0x7071, b92_addr = 0xe700, b92_value = 0;
     int b92_intervene = 0, b92_entry_set = 0;
+    const char *boot_read_path = NULL;
+    unsigned boot_pc_first = 0xc000, boot_pc_last = 0xffff;
+    int boot_range_set = 0;
     const char *main_read_path = NULL;
     uint32_t main_read_first = 0, main_read_last = UINT32_MAX, main_read_limit = 65536;
     int main_read_window = 0;
@@ -2409,6 +2417,16 @@ int main(int argc, char **argv)
             sub_read_log_path = argv[++i];
         else if (!strcmp(argv[i], "--sub-boundary-log") && i + 1 < argc)
             sub_boundary_log_path = argv[++i];
+        else if (!strcmp(argv[i], "--boot-code-ram-read-log") && i + 1 < argc)
+            boot_read_path = argv[++i];
+        else if (!strcmp(argv[i], "--boot-code-pc-range") && i + 1 < argc) {
+            char extra; const char *v = argv[++i];
+            if (strlen(v) != 9 || strspn(v, "0123456789abcdefABCDEF") != 4 ||
+                strspn(v + 5, "0123456789abcdefABCDEF") != 4 ||
+                sscanf(v, "%4x-%4x%c", &boot_pc_first, &boot_pc_last, &extra) != 2 ||
+                boot_pc_first > boot_pc_last || boot_pc_last > 0xffff) return 2;
+            boot_range_set = 1;
+        }
         else if (!strcmp(argv[i], "--main-rom-ram-read-log") && i + 1 < argc)
             main_read_path = argv[++i];
         else if (!strcmp(argv[i], "--main-rom-ram-read-window") && i + 1 < argc) {
@@ -2702,6 +2720,8 @@ int main(int argc, char **argv)
     if (srr_path && reject_if_unsafe_output_path("--sub-rom-read-log", srr_path)) return 1;
     if (sub_read_log_path && reject_if_unsafe_output_path("--sub-read-log", sub_read_log_path)) return 1;
     if (sub_boundary_log_path && reject_if_unsafe_output_path("--sub-boundary-log", sub_boundary_log_path)) return 1;
+    if (boot_range_set && !boot_read_path) return 2;
+    if (boot_read_path && reject_if_unsafe_output_path("--boot-code-ram-read-log", boot_read_path)) return 1;
     if (main_read_window && !main_read_path) return 2;
     if (main_read_path && reject_if_unsafe_output_path("--main-rom-ram-read-log", main_read_path)) return 1;
     if (timeline_path && reject_if_unsafe_output_path("--boundary-timeline", timeline_path)) return 1;
@@ -3050,6 +3070,10 @@ int main(int argc, char **argv)
         }
     }
 
+    if (boot_read_path) {
+        if (!p_boot_read_open || !p_boot_read_close) { fprintf(stderr, "[q88measure] boot-code-ram-read-log はコアにありません\n"); return 1; }
+        if (!p_boot_read_open(boot_read_path, (uint16_t)boot_pc_first, (uint16_t)boot_pc_last)) { perror(boot_read_path); return 1; }
+    }
     if (b93_path && !p_b93_open(b93_path, b93_entry, b93_intervene, b93_value)) {
         fprintf(stderr, "[q88measure] B93記録を開始できない\n"); return 1;
     }
@@ -3474,6 +3498,7 @@ int main(int argc, char **argv)
             if (b92_path && !p_b92_close()) {
                 fprintf(stderr, "[q88measure] B92記録の書込み失敗\n"); return 1;
             }
+            if (boot_read_path && !p_boot_read_close()) { fprintf(stderr, "[q88measure] boot-code-ram-read-log 書き込み失敗\n"); return 1; }
             if (main_read_path && !p_main_read_close()) { fprintf(stderr, "[q88measure] main-rom-ram-read-log 書き込み失敗\n"); return 1; }
             if (timeline_path && !p_timeline_close()) { fprintf(stderr, "[q88measure] boundary-timeline 書き込み失敗\n"); return 1; }
             if (main_event_path && !p_main_event_close()) return 1;
