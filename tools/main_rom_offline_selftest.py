@@ -342,11 +342,11 @@ common: NOP
             else: raise AssertionError('7071が共通画面処理へ到達しない')
             assert seen==[(0xFF91,2,0,(hl-1)&65535)]*4, seen
             assert len(set(returns))==1
-            assert c.t==oldcpu.t,(c.t,oldcpu.t)
+            assert c.t==oldcpu.t-260,(c.t,oldcpu.t)
             for name in ('SCREEN_MODE_APPLY','EXT_BANK_CALL','CLS_SCREEN'): c.m[labels[name]]=0xC9
             c.run_to(0xFFFF)
             assert (c.af(),c.bc(),c.de(),c.hl(),c.ix,c.iy,c.sp,c.iff)==((af&0xFF00)|0x54,0,0xFF80,0xE616,0x789A,0xBCDE,0xE500,1)
-    print('PASS: 7071 4入力×RET/レジスタ変更、4回・同じ戻り先・AF/BC/DE/HL・戻り規約・追加576T相殺')
+    print('PASS: 7071 4入力×RET/レジスタ変更、4回・同じ戻り先・戻り規約・B126の待ち260T短縮')
 
 
 def basic_cases(rom, obj, work):
