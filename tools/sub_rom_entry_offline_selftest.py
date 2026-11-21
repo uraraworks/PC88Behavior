@@ -185,9 +185,31 @@ def check_read_retry(rom, labels):
             assert cpu.r[7] == 0
 
 
+def check_request_return(rom, labels):
+    # JP/CALLのいずれも呼出し元のスタックを破棄して要求待ちへ入る。
+    # 活性フラグが立った場合もSP復帰を検証する。次要求は別途未検証。
+    for active in (0, 1):
+        for mode in ('JP', 'CALL'):
+            cpu = CPU(rom, Peer())
+            cpu.mem[sub.ENTRY_REQUEST_ACTIVE] = active
+            cpu.sp = 0x7FFE
+            cpu.mem[0x7100:0x7103] = bytes((0xC3 if mode == 'JP' else 0xCD, 0xC1, 0))
+            cpu.run(0x7100, labels['_request_wait_atn'])
+            assert cpu.sp == sub.STACK
+
+
 def main():
     rom, used = sub.build()
     labels = sub._LAST_ASM.labels
+    check_request_return(rom, labels)
+    broken = bytearray(rom)
+    broken[0xC2:0xC4] = labels['SUB_REQUEST_RETURN'].to_bytes(2, 'little')
+    try:
+        check_request_return(broken, labels)
+    except (AssertionError, RuntimeError):
+        pass
+    else:
+        raise AssertionError('00C1の旧復帰経路の故障を検出できない')
     check_multi(rom)
     check_pair(rom)
     check_read_retry(rom, labels)

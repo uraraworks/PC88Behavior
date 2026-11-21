@@ -1685,6 +1685,9 @@ def build_subrom(break_write_ack=False,
     a.or_a()
     a.ret_nz()                         # 00EDは呼出し側のSPを維持する
     # 第229版: 読み込まれたコードのSPに依存せず、CALLより先に戻す。
+    # 00C1は内部00ED用RET判定を通さず、必ずSPを再設定する。
+    # ENTRY_REQUEST_ACTIVEが非0のままの復帰後の次要求は未解決。
+    a.label("SUB_REQUEST_PUBLIC_RETURN")
     a.ld_sp(STACK)
     a.im1()                           # 1.36c: 許可状態を変えず自作のモードに戻す
     a.out_imm(0xFF, PH_RECV_START_CLR)  # 第237版: 送出後の要求待ちでRFDを下げる
@@ -3985,7 +3988,7 @@ def emit_result_entries(a):
 PINNED_ENTRIES = {
     0x0008: "FDC_BEGIN", 0x0010: "RECV_BYTE", 0x0018: "SEND_BYTE",
     0x0020: "FDC_OUT", 0x0028: "FDC_IN", 0x0030: "STATE_ACCESS",
-    0x0038: "IRQ_HANDLER", 0x00C1: "SUB_REQUEST_RETURN",
+    0x0038: "IRQ_HANDLER", 0x00C1: "SUB_REQUEST_PUBLIC_RETURN",
     0x00ED: "ENTRY_REQUEST", 0x0263: "ENTRY_FDC_RESULT", 0x029A: "INLINE_FDC_READ", 0x02A4: None, 0x02A7: "FDC_OUT",
     0x02D5: "ENTRY_READ_MULTI", 0x077B: "ENTRY_SEND_PAIR",
     0x02B4: "ENTRY_CALCULATE", 0x035B: "ENTRY_F7",

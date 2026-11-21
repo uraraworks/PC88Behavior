@@ -18,24 +18,25 @@ a = sub._LAST_ASM
 public = {0x10: 'RECV_BYTE', 0x18: 'SEND_BYTE', 0x20: 'FDC_OUT',
           0xed: 'ENTRY_REQUEST', 0x2a7: 'FDC_OUT', 0x2b4: 'ENTRY_CALCULATE',
           0x35b: 'ENTRY_F7', 0x48f: 'ENTRY_READ', 0x7d6: 'ENTRY_SEEK',
-          0x263: 'ENTRY_FDC_RESULT', 0x6a6: 'ENTRY_RECV_FOUR'}
+          0x263: 'ENTRY_FDC_RESULT', 0x6a6: 'ENTRY_RECV_FOUR',
+          0x2d5: 'ENTRY_READ_MULTI', 0x77b: 'ENTRY_SEND_PAIR'}
 
 
-def check_layout(image):
+def check_layout(image, expected=rom, layout=a):
     assert image[0x2db:0x2dd] == bytes((0xd6, 0x07))
     for addr, target in public.items():
-        if a.labels[target] == addr:
-            assert image[addr:addr+3] == rom[addr:addr+3], f'{addr:04X}: 直接入口不一致'
+        if layout.labels[target] == addr:
+            assert image[addr:addr+3] == expected[addr:addr+3], f'{addr:04X}: 直接入口不一致'
         else:
             assert image[addr] == 0xc3, f'{addr:04X}: JP入口なし'
-            assert int.from_bytes(image[addr+1:addr+3], 'little') == a.labels[target]
-        assert a.labels[target] < 0x800
+            assert int.from_bytes(image[addr+1:addr+3], 'little') == layout.labels[target]
+        assert layout.labels[target] < 0x800
     assert image[0x2a4:0x2a7] == bytes((0x32, 0x0c, 0x7f))
     for addr in (0x10, 0x18, 0x20):
         assert addr + 3 <= (addr & ~7) + 8
-    assert not sub.find_fetch_window_straddles(a)
-    assert not sub.find_out_of_window_blocks(a)
-    assert a.labels['PIN_0263'] == 0x263 and a.labels['PIN_06A6'] == 0x6a6
+    assert not sub.find_fetch_window_straddles(layout)
+    assert not sub.find_out_of_window_blocks(layout)
+    assert layout.labels['PIN_0263'] == 0x263 and layout.labels['PIN_06A6'] == 0x6a6
     assert used <= 0x800
 
 
@@ -83,9 +84,9 @@ for options in ({}, {'fast_no_disk_response_ready': True}, {'early_response_afte
         pc = layout.labels[name]
         assert variant[pc:pc+7] == bytes((0xdb,0xfe,0xe6,mask,branch,0xfa,0xc9))
     assert variant[0x2db:0x2dd] == bytes((0xd6, 0x07))
-    for addr, target in public.items():
-        assert variant[addr] == 0xc3
-        assert int.from_bytes(variant[addr+1:addr+3], 'little') == layout.labels[target]
+    # 入口直置きはJPに限定できない。配置先と先頭命令を照合し、
+    # 実行時の戻り規約は後続のCALL/JPと故障注入で検査する。
+    check_layout(variant, variant, layout)
 for addr in (*public, 0x2a4, 0x2db):
     broken = bytearray(rom)
     broken[addr:addr+4] = bytes((0,)) + broken[addr:addr+3]
