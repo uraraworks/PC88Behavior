@@ -173,7 +173,13 @@ def placement_cases(work):
             if name == 'relative':
                 # 近傍の候補は既存JRを範囲外にする。JR自身より前へ戻る必要がある。
                 assert rom[0x90] == 0x18 and rom[0x103] == 0x18
-        print('PASS: 命令先頭・連続表の回避・JP代替・相対分岐限界の再配置', flush=True)
+        build.PINNED_ENTRIES = {0x100: "BODY", 0x103: "BODY"}
+        path = work / 'adjacent.asm'
+        path.write_text("    ORG 0xF0\n" + "    NOP\n" * 20 + "BODY: RET\n")
+        rom, obj = build.assemble_pinned(path)
+        build.check_pinned_entries(rom, obj)
+        assert rom[0x100:0x103] == rom[0x103:0x106]
+        print('PASS: 命令境界・表・相対分岐・隣接固定入口の配置', flush=True)
     finally:
         build.PINNED_ENTRIES = saved
 

@@ -3105,6 +3105,7 @@ PINNED_ENTRIES = {
     0x3391: "ENTRY_3391",
     0x35CE: "ENTRY_35CE",
     0x369A: "ENTRY_369A", 0x37C9: "ENTRY_37C9",
+    0x37CC: "ENTRY_37C9",
     0x37D2: "ENTRY_37D2", 0x3847: "ENTRY_3847",
     0x6F6B: "ENTRY_6F6B",
     0x7071: "ENTRY_7071",
@@ -3157,6 +3158,9 @@ def assemble_pinned(src_path):
         if index == len(entries):
             return rows, obj
         address, body = entries[index]
+        group = [(address, body)]
+        while index + len(group) < len(entries) and entries[index + len(group)][0] == group[-1][0] + 3:
+            group.append(entries[index + len(group)])
         lower = entries[index - 1][0] + 3 if index else 0
         candidates = [(pc, no) for pc, chunk, no, raw in obj.listing
                       if lower <= pc <= address - 2
@@ -3173,14 +3177,15 @@ def assemble_pinned(src_path):
             if attempts > 4096:
                 raise z80text.AsmError("固定入口を命令境界へ配置できない（探索上限）")
             after = f"PINNED_{address:04X}_AFTER"
-            block = [f"    {jump} {after}", f"    DS 0x{address:04X}-$",
-                     f"PINNED_{address:04X}: JP {body}", f"{after}:"]
+            block = [f"    {jump} {after}", f"    DS 0x{address:04X}-$"]
+            block += [f"PINNED_{addr:04X}: JP {target}" for addr, target in group]
+            block.append(f"{after}:")
             trial = rows[:no - 1] + block + rows[no - 1:]
             try:
                 assembled = compile_lines(trial)
             except z80text.AsmError:
                 continue
-            result = place(trial, assembled, index + 1)
+            result = place(trial, assembled, index + len(group))
             if result is not None:
                 return result
         return None
