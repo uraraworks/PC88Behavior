@@ -32,6 +32,7 @@ build_main_rom.py — M7段階2a: ディスク無しで自作バナー→Ok→�
 """
 
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -3147,6 +3148,49 @@ PINNED_ENTRIES = {
 }
 
 
+def write_public_entries(outdir, asm):
+    """観測表・固定入口・割込み先とフック呼出元を同じビルドから集める。"""
+    spec = (REPO / 'docs/spec/main-rom-entry.md').read_text(encoding='utf-8')
+    table = spec.split('## 1. 入口一覧（観測）', 1)[1].split('\n###', 1)[0]
+    rows = re.findall(r'^\|\s*([0-9A-F]{4})\s*\|([^\n]*)$', table, re.M)
+    if not rows:
+        raise SystemExit('公開入口の仕様表を読めない')
+    entries = {int(addr, 16): '仕様1節の観測表' for addr, _ in rows}
+    for addr, label in PINNED_ENTRIES.items():
+        entries.setdefault(addr, f'{label}（仕様未記載）')
+    for path in (REPO / 'src/l3_main').glob('*.asm'):
+        for label in re.findall(r'(?m)^(ENTRY_[0-9A-F]{4}):', path.read_text(encoding='utf-8')):
+            address = int(label[6:], 16)
+            if label not in PINNED_ENTRIES.values() and label in asm.labels:
+                if asm.labels[label] != address:
+                    raise SystemExit(f'{label} の固定番地が不一致')
+                entries.setdefault(address, f'{label}（仕様未記載）')
+    for addr in range(0, 0x40, 8):
+        entries.setdefault(addr, 'RSTベクタ（仕様未記載）')
+    entries.setdefault(0x66, 'NMIベクタ（仕様未記載）')
+    for label in ('SAFE_VEC', 'VSYNC_HANDLER'):
+        entries.setdefault(asm.labels[label], f'IM2割込み先 {label}（仕様未記載）')
+    for addr, chunk, _, raw in asm.listing:
+        if re.search(r'\bCALL\s+MM_GAME_WA_ED36\b', raw, re.I):
+            entries.setdefault(addr, 'ED36フック呼出元（仕様1.6節）')
+    if not any('ED36' in reason for reason in entries.values()):
+        raise SystemExit('ED36フック呼出元が見つからない')
+    try:
+        revision = subprocess.check_output(['git', '-C', str(REPO), 'rev-parse', '--short', 'HEAD'],
+                                           text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        revision = 'unknown'
+    (outdir / 'N88.entries.json').write_text(json.dumps({
+        'version': 1, 'source': f'PC88Behavior {revision}', 'main': sorted(entries)
+    }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    text = '| 番地 | 根拠・注記 |\n|---|---|\n'
+    for addr, reason in sorted(entries.items()):
+        if addr in (0x3DED, 0x11DF, 0x39CE):
+            reason += '（固定入口未実装、仕様1.5節）'
+        text += f'| {addr:04X} | {reason} |\n'
+    (outdir / 'N88.entries.md').write_text(text, encoding='utf-8')
+
+
 def check_pinned_entries(rom, asm):
     """JPの番地・本体・3バイトの排他的所有をlistingと照合する。"""
     for address, body in PINNED_ENTRIES.items():
@@ -3754,6 +3798,7 @@ def main():
 
         args.outdir.mkdir(parents=True, exist_ok=True)
         (args.outdir / "N88.ROM").write_bytes(rom)
+        write_public_entries(args.outdir, asm)
         # main/sub測定構成でもL4自己検査を明示した場合はN側が必要。
         # 自己検査なしの測定ROM集合は従来どおりに保つ。
         include_n_rom = not main_sub_measure_build or args.enable_l4_selftest

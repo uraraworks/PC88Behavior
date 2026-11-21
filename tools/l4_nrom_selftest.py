@@ -93,6 +93,11 @@ def run():
         for name, rom, err, executed in (('normal',original,0,False),
                                          ('missing',missing,5,True),
                                          ('broken',broken,5,True)):
+            # 欠落時もDELETEは失敗し、行10は残ってRUNで42を書く契約。
+            # 現状の欠落ROMではN検出のRST 08がポート31切替後に欠落側を
+            # 実行し、RST 38を繰り返してスタックがE000台まで伸びる。
+            # E000〜E004の39/00は行生存の値ではなく、この暴走の書込み。
+            # 本番ROMの修正が必要なため期待値は変更しない。
             vals, _ = execute(rom, work, ['clear 200,&hdfff','new',
                 'poke &he000,0:poke &he001,0', '10 poke &he001,42',
                 '20 end', 'delete 10', 'delete 20' if name == 'normal' else 'delete 10',
