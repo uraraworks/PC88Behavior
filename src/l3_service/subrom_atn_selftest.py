@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""自作ROMだけで0x15のATN境界と容量圧縮の保存規約を検査する。"""
+"""自作ROMだけで0x12/0x15のATN境界・送出時間・容量圧縮を検査する。"""
 from pathlib import Path
+import hashlib
+import json
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,6 +20,8 @@ class CPU:
         self.pc, self.sp = 0, 0x7FFE
         self.io = io
         self.outputs = []
+        self.tstates = 0
+        self.events = []
 
     def pair(self, i):
         return self.r[i] * 256 + self.r[i + 1]
@@ -68,12 +72,64 @@ class CPU:
         return (not self.f & 0x40, bool(self.f & 0x40),
                 not self.f & 1, bool(self.f & 1))[n]
 
+    def cycles(self, op):
+        """公開Z80命令のT数。分岐は実行前のフラグ/レジスタから数える。"""
+        if 0x40 <= op < 0x80:
+            return 7 if (op & 7) == 6 or (op >> 3) & 7 == 6 else 4
+        if op & 0xC7 == 6:
+            return 10 if (op >> 3) & 7 == 6 else 7
+        if op in (1, 0x11, 0x21, 0x31):
+            return 10
+        if op in (3, 0x13, 0x23, 0x0B, 0x1B, 0x2B):
+            return 6
+        if op & 0xC6 == 4:
+            return 11 if (op >> 3) & 7 == 6 else 4
+        if op in (0x12, 0x1A, 0xB6):
+            return 7
+        if op in (0x22, 0x2A):
+            return 16
+        if op in (0x32, 0x3A):
+            return 13
+        if op in (0xC6, 0xE6, 0xF6, 0xFE):
+            return 7
+        if op == 0xCB:
+            return 15 if self.mem[self.pc] & 7 == 6 else 8
+        if op in (0xC5, 0xD5, 0xE5, 0xF5):
+            return 11
+        if op in (0xC1, 0xD1, 0xE1, 0xF1, 0xC9):
+            return 10
+        if op == 0xE3:
+            return 19
+        if op in (0xC3, 0xC2, 0xCA, 0xD2, 0xDA):
+            return 10
+        if op == 0xCD:
+            return 17
+        if op == 0x10:
+            return 13 if self.r[0] != 1 else 8
+        if op in (0x18, 0x20, 0x28, 0x30, 0x38):
+            return 12 if op == 0x18 or self.cond((op >> 3) & 3) else 7
+        if op in (0xC0, 0xC8):
+            return 11 if self.cond((op >> 3) & 3) else 5
+        if op & 0xC7 == 0xC7:
+            return 11
+        if op == 0xE9:
+            return 4
+        if op == 0xED:
+            return 14 if self.mem[self.pc] == 0x4D else 8
+        if op in (0xDB, 0xD3, 0x19):
+            return 11
+        if op in (0, 7, 0x0F, 0x1F, 0xB0, 0xB1, 0xB3, 0xB7,
+                  0xAF, 0xA7, 0xB8, 0xBB, 0xBC, 0xEB, 0xF3, 0xFB):
+            return 4
+        raise AssertionError(f'未対応時間 {op:02X} at {self.pc - 1:04X}')
+
     def run(self, start, stop, limit=400000):
         self.pc = start
         for _ in range(limit):
             if self.pc == stop:
                 return
             pc, op = self.pc, self.byte()
+            self.tstates += self.cycles(op)
             if op == 0:
                 pass
             elif 0x40 <= op < 0x80 and op != 0x76:
@@ -127,17 +183,19 @@ class CPU:
                     self.mem[addr] = self.r[7]
                 else:
                     self.r[7] = self.mem[addr]
-            elif op in (0xE6, 0xB0, 0xB3, 0xB6, 0xB7, 0xAF, 0xA7):
+            elif op in (0xE6, 0xF6, 0xB0, 0xB1, 0xB3, 0xB6, 0xB7, 0xAF, 0xA7):
                 a = self.r[7]
                 if op == 0xE6:
                     self.logic(a & self.byte(), 0x10)
+                elif op == 0xF6:
+                    self.logic(a | self.byte())
                 elif op == 0xAF:
                     self.logic(0)
                 elif op == 0xA7:
                     self.logic(a, 0x10)
                 else:
                     self.logic(a | self.get(op & 7))
-            elif op in (0xFE, 0xB8, 0xBB):
+            elif op in (0xFE, 0xB8, 0xBB, 0xBC):
                 n, a = self.byte() if op == 0xFE else self.get(op & 7), self.r[7]
                 result = (a - n) & 255
                 self.f = ((result & 0x80) | (n & 0x28) | 2
@@ -212,6 +270,7 @@ class CPU:
                     self.outputs.append((port, self.r[7]))
                     if self.io:
                         self.io.write(port, self.r[7])
+                self.events.append((self.tstates, op, port, self.r[7]))
             else:
                 raise AssertionError(f'未対応命令 {op:02X} at {pc:04X}')
         raise AssertionError('実行上限（待ち合い）')
@@ -255,6 +314,124 @@ class Peer:
                 self.fe = 0 if self.params is not None else 8
             elif value == 0x0C and self.params == []:
                 self.params, self.receiving, self.fe = None, False, 2
+
+
+def request12(rom, labels, length, cut=None, delay=0, first_ack=False,
+              entry=False, receive=True):
+    """READ済みの合成バッファから実際の12要求・次要求までを実行する。"""
+    peer = Peer(cut, delay, first_ack,
+                params=[0x12] if receive and not entry else None)
+    if receive and not entry:
+        peer.fe = 8
+    cpu = CPU(rom, peer)
+    cpu.mem[sub.SECTOR_BUF:sub.SECTOR_BUF + length] = bytes(
+        (i * 7 + 13) & 255 for i in range(length))
+    cpu.mem[sub.SECTOR_READY] = 1
+    cpu.mem[sub.READ_END_HI] = (sub.SECTOR_BUF + length) >> 8
+    cpu.mem[sub.BOOT_READ_PAIR_STAGE] = 5
+    cpu.mem[sub.POST_BULK_ACTIVE] = 0x12
+    cpu.mem[sub.DATA_RESPONSE_CLOSED] = 0x12
+    cpu.r[7] = 0x12
+    if entry:
+        cpu.push(0x7000)
+        start, stop = 0xED, 0x7000
+    else:
+        start = labels['RECV_DISPATCH' if receive else '_post_read_received_12']
+        stop = 0x7000 if cut is not None else labels['_single_response_sent']
+    cpu.run(start, stop, limit=1000000)
+    expected = length if cut is None else cut
+    assert bytes(peer.data) == bytes((i * 7 + 13) & 255 for i in range(expected))
+    assert cpu.mem[sub.RESP_ACTIVE] == 0
+    if entry:
+        assert cpu.sp == 0x7FFE and cpu.mem[sub.ENTRY_REQUEST_ACTIVE] == 0
+        assert peer.request == [0x0D, 0x70, 0]  # 次要求はCALL元が扱う
+    elif cut is not None:
+        assert not peer.request and cpu.sp == 0x8000
+    return cpu
+
+
+def check_normal_timing(rom, labels):
+    # 第242版の自作ROMで固定した、要求12受付後〜完送までの全IN/OUTの
+    # (T数, 命令, ポート, 値)。同じ合成相手・データで、待ちの周期も比較する。
+    expected = {
+        (256, 0): (145388, '3362c291de90d379dd6a52b55c3515ad883ea6733f9eb86fc204174fa0d48dff'),
+        (256, 7): (341984, '60c0ac0e7a33cd40e7a52b87aa641ad8fad184f95dc667bdf8fefddf3db48d56'),
+        (512, 0): (289388, '3c0c1fa7a7f93b8bbeb1ec2f4543a5af76805ee6dd91f30b63e514681652cdd4'),
+        (512, 7): (684128, 'c7f292ddac646bbb553fca03c3fe6a503b9c476c6e580b34daa4ef3831ea8c1d'),
+        (1792, 0): (1009388, '9c3b8c577838f12ed88d3c33295b37e80177562640fba5d34b9b810dbdf526d2'),
+        (1792, 7): (2394848, '79211027b778e8f9c6a9126bf0dc8a54daf9854952d90ee186114294582740a6'),
+        (4096, 0): (2305388, '1942eaef2627c3b8c9ff1cce4e20678a1e34475aa7107a2ec59d0bc97bacf01e'),
+        (4096, 7): (5474144, '632be5fd32ff688a56dee1671dfd4b40d627eb91e33ca788c93648baa174294c'),
+    }
+    for (length, delay), (total, digest) in expected.items():
+        cpu = request12(rom, labels, length, delay=delay, receive=False)
+        assert cpu.tstates == total, (length, delay, cpu.tstates, total)
+        assert hashlib.sha256(json.dumps(cpu.events).encode()).hexdigest() == digest
+    # NOP 4Tを読み捨てLD A,(HL) 7Tへ替える。値・I/O順を変えない遅延故障。
+    broken = bytearray(rom)
+    site = labels['_send_pair_ack_check'] - 1
+    assert broken[site] == 0
+    broken[site] = 0x7E
+    control = request12(rom, labels, 256, receive=False)
+    fault = request12(broken, labels, 256, receive=False)
+    assert [e[1:] for e in control.events] == [e[1:] for e in fault.events]
+    assert fault.tstates == control.tstates + 128 * 3
+    assert fault.events != control.events
+
+
+def check_bulk_compression(rom, labels):
+    class BulkPeer:
+        def __init__(self):
+            self.fe = 0
+
+        def read(self, port):
+            assert port == 0xFE
+            return self.fe
+
+        def write(self, port, value):
+            if port == 0xFF and value in (8, 9):
+                self.fe = value & 1
+
+    cpu = CPU(rom, BulkPeer())
+    cpu.mem[0x4400:0x7400] = bytes(
+        (i * 73 + (i >> 8) * 19 + 37) & 255 for i in range(0x3000))
+    cpu.run(labels['BULK_SEND'], labels['IDLE_DISPATCH'], limit=600000)
+    # 圧縮前の自作ROMの全I/O列。バルク内のCALL/RET時間は比較対象外。
+    events = [event[1:] for event in cpu.events]
+    assert len(events) == 39451
+    assert hashlib.sha256(json.dumps(events).encode()).hexdigest() == (
+        'fb742ff8808000ae4df1e5dd20d36b729b96923a1eb9811b7f084762a2ad0ea8')
+    assert cpu.sp == sub.STACK and cpu.pair(0) == 0
+    assert cpu.pair(4) == sub.REQ_HDR
+    for addr in (sub.RUN_LEN, sub.WINDOW_RUN_POS, sub.EXCHANGE3_REQUEST_ACTIVE,
+                 sub.RESP_ACTIVE, sub.SECTOR_READY, sub.EXCHANGE3_RESPONSE_PENDING):
+        assert cpu.mem[addr] == 0
+    assert cpu.mem[sub.POST_BULK_ACTIVE] == 1
+
+
+def check_build_variants():
+    waits = {
+        'WAIT_FE_RECV_DATA_READY': (1, 0x28),
+        'WAIT_FE_RECV_ACK_DONE': (1, 0x20),
+        'WAIT_FE_SEND_RECV_READY': (2, 0x28),
+        'WAIT_FE_SEND_ACK_DONE': (4, 0x28),
+        'WAIT_FE_SEND_STATUS_CLEAR': (4, 0x20),
+    }
+    for options in ({}, {'fast_no_disk_response_ready': True},
+                    *({'early_response_after': n} for n in (3, 5, 6, 12)),
+                    *({f'inject_m6ib_b{i}': True} for i in range(1, 6)),
+                    {'inject_m6ie_single_read': True}, {'inject_m6ie_nops_only': True}):
+        rom, used = sub.build(**options)
+        labels = sub._LAST_ASM.labels
+        assert used <= 2048, options
+        for name, (mask, branch) in waits.items():
+            pc = labels[name]
+            assert rom[pc:pc + 7] == bytes((0xDB, 0xFE, 0xE6, mask, branch, 0xFA, 0xC9))
+        for addr, target in sub.PINNED_ENTRIES.items():
+            if isinstance(target, str) and target != 'INLINE_FDC_READ':
+                assert rom[addr] == 0xC3
+                assert int.from_bytes(rom[addr + 1:addr + 3], 'little') == labels[target]
+        assert rom[0x2DB:0x2DD] == bytes((0xD6, 0x07))
 
 
 def main():
@@ -340,21 +517,42 @@ def main():
         cpu.run(0xED, 0x7000)
         assert bytes(peer.data) == (pattern[:cut] if cut is not None else pattern)
         assert cpu.sp == 0x7FFE and cpu.mem[sub.ENTRY_REQUEST_ACTIVE] == 0
-    # 通常読み応答のBはFE bit1=1。ATNがあっても従来の2件を完了する。
+    # 通常読み応答のBはFE bit1=1。0x12もATNなら1件目で止め、なければ2件。
     for b in range(256):
         if not b & 2:
             continue
-        peer = Peer(1, first_ack=True)
-        cpu = CPU(rom, peer)
-        cpu.mem[0x5000:0x5002] = pattern[:2]
-        cpu.r[0], cpu.r[1] = b, 0xA5
-        cpu.put_pair(2, 0x1357)
-        cpu.put_pair(4, 0x5000)
-        cpu.push(0x7000)
-        cpu.run(labels['SEND_BUFFER_PAIR'], 0x7000)
-        assert bytes(peer.data) == pattern[:2]
-        assert cpu.pair(0) == b * 256 + 0xA5 and cpu.pair(2) == 0x1357
-        assert cpu.pair(4) == 0x5002 and cpu.sp == 0x7FFE
+        for cut in (1, None):
+            peer = Peer(cut, first_ack=True)
+            cpu = CPU(rom, peer)
+            cpu.mem[0x5000:0x5002] = pattern[:2]
+            cpu.r[0], cpu.r[1] = b, 0xA5
+            cpu.put_pair(2, 0x1357)
+            cpu.put_pair(4, 0x5000)
+            cpu.push(0x7000)
+            cpu.run(labels['SEND_BUFFER_PAIR'], 0x7000)
+            count = cut or 2
+            assert bytes(peer.data) == pattern[:count]
+            assert cpu.pair(0) == b * 256 + 0xA5 and cpu.pair(2) == 0x1357
+            assert cpu.pair(4) == 0x5000 + count and cpu.sp == 0x7FFE
+    # B121の256件境界と1696件、奇数境界、最後の境界、遅れて立つATN。
+    for cut in (1, 2, 255, 256, 257, 1696, 4095, 4096):
+        for delay in (0, 7):
+            for first_ack in (False, True):
+                request12(rom, labels, 4096, cut, delay, first_ack)
+    for cut in (1, 256, None):
+        request12(rom, labels, 4096, cut, delay=7, entry=True)
+    # 偶数境界・奇数境界それぞれのATN判定を壊すと検出できること。
+    for label, cut in (('_idle_atn_check', 256), ('_send_pair_first_ack', 1)):
+        broken = bytearray(rom)
+        site = labels[label] + (2 if cut == 256 else 4)
+        assert broken[site] == 0xC2
+        broken[site:site + 3] = b'\0\0\0'
+        try:
+            request12(broken, labels, 4096, cut, delay=7)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f'0x12のATN無視故障を検出できない: {cut}')
     # ATN検査を無効化した故障版は256件で次要求へ戻れない。
     broken = bytearray(rom)
     site = labels['_request15_next_pair'] + 2
@@ -371,7 +569,10 @@ def main():
         assert str(exc) == '実行上限（待ち合い）'
     else:
         raise AssertionError('ATN無視故障を検出できない')
-    print(f'PASS: 状態アクセス1024条件・06A6・ATN全境界/遅延・次要求・通常応答128条件・故障検出（{used}/2048B）')
+    check_normal_timing(rom, labels)
+    check_bulk_compression(rom, labels)
+    check_build_variants()
+    print(f'PASS: 状態アクセス・12/15のATN境界/遅延・次要求・00ED・通常送出全I/O時刻・バルク圧縮・故障検出（{used}/2048B）')
 
 
 if __name__ == '__main__':

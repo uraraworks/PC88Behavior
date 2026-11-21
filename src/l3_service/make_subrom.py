@@ -1688,8 +1688,11 @@ def build_subrom(break_write_ack=False,
     # 検査専用の故障注入・POST_BULK強制版も介入版と同じ復帰経路で容量を確保する。
     # 第241版: 応答破壊・WRITE応答抑止の故障版も対象。本番の命令列は変えない。
     # no_disk反復と入口遅延の介入版も起動側の検査専用なので同じ短縮を使う。
+    # 第243版: B1〜B4とE2/E3も起動側専用。追加ATN処理による派生版の
+    # 1バイト超過は、派生版だけ既存の短縮復帰へ通して解消する。
     compact_measurement = (fast_no_disk_response_ready or early_response_after is not None
-                           or inject_m6ib_b5 or compact_test_build
+                           or measurement_gate or inject_m6ie_single_read
+                           or inject_m6ie_nops_only or compact_test_build
                            or intervene_no_disk_wait or dry_run_sub_entry_delay is not None
                            or force_post_bulk_active or break_response or break_write_ack)
     if compact_measurement:
@@ -2399,14 +2402,16 @@ def build_subrom(break_write_ack=False,
     a.inc_hl()
     a.out_imm(0xFF, PH_SEND_DATA_SET)
     a.label("_send_pair_first_ack")
-    # 0x15では1件目の直後もATNを受ける。通常応答のBはIDLE_DISPATCHが
-    # 保持したFE（bit1=1）、0x15のBは要求番号（bit1=0）なので一致しない。
+    # 第243版・B121: 0x12も0x15と同じく1件目の直後にATNを受ける。
     # ATN時は2件目を書かず、既存のDAV解除・DAC解除待ちを通って呼出元へ戻る。
     a.in_port(P_PIO_C)
     a.and_a(FE_BIT_IDLE_RECV)
-    a.or_b()
-    a.cp_n(0x15 | FE_BIT_IDLE_RECV)
-    a.jr_z("SEND_DATA_END")
+    a.jp_nz("SEND_DATA_END")
+    # 旧OR B / CP 1D / JP Zの非分岐21Tを維持（JP NZ 10 + LD 7 + NOP 4）。
+    # 次のメモリ値を読むだけの7T。A/Fは直後のIN/ANDが上書きし、BC/DE/HLは保存。
+    a.ld_a_hl()
+    a.nop()
+    a.label("_send_pair_ack_check")
     a.in_port(P_PIO_C)
     a.and_a(FE_BIT_SEND_ACK_DONE)
     a.jr_z("_send_pair_first_ack")
@@ -2967,10 +2972,16 @@ def build_subrom(break_write_ack=False,
     a.label("IDLE_DISPATCH")
     a.in_port(P_PIO_C)
     a.ld_b_a()                       # 元の値をBに退避(AND破壊対策)
-    # 第37版1.30節: 応答バッファ接続中は、SEND準備bitを待ったうえで
-    # SENDだけを許す。無条件送信ではmainの受理前に次位置へ進んでしまい、
-    # 汎用RECV優先では同時成立する過渡bitで次要求へ再入してしまう。
+    # 第243版・B121: 応答中もATNを優先し、RECV_DISPATCHの既存初期化で
+    # RESP_ACTIVEを解除して次要求へ進む。遅れて立つATNも毎回の待ちで拾う。
+    a.label("_idle_atn_check")
+    a.and_a(FE_BIT_IDLE_RECV)
+    a.jp_nz("RECV_DISPATCH")
+    # 下の読取り＋ORを畳まないと17T短くなる。その17Tを上の確認に充て、
+    # ATNなしのIN/OUT時刻・待ち周期を維持する（7+10T）。
+    a.label("_idle_response_active")
     a.ld_a_mem(RESP_ACTIVE)
+    a.label("_idle_response_active_flags")
     a.or_a()
     # 第227版容量圧縮: SEND待ちの同一判定を通常経路と共有する。
     a.jr_nz("_idle_dispatch_send_check")
@@ -3014,6 +3025,10 @@ def build_subrom(break_write_ack=False,
         a.jr_nz("_recv_dispatch_state_ready")
         a.call("RESET_HDR_RUN")   # m7lj: HDR_PTR←REQ_HDR・RUN_LEN←0（共有列）
         a.ld_mem_a(RESP_ACTIVE)
+        # 第243版: ATN中断もこの初期化を共有し、00EDなら次要求を読まず戻る。
+        a.ld_a_mem(ENTRY_REQUEST_ACTIVE)
+        a.or_a()
+        a.ret_nz()
         a.label("_recv_dispatch_state_ready")
     a.rst(0x10)               # A = 受け取ったバイト
     a.label("REQUEST_DISPATCH_A")
@@ -3487,19 +3502,58 @@ def build_subrom(break_write_ack=False,
     a.out_imm(0xFF, 0x0E)
     # 第48版: 意味未特定の位置1。既定値はブラックボックス介入で確定した
     # 観測応答。環境変数は全候補介入時だけ使い、公式ROMは読まない。
-    a.call("BULK_SEND_POSITION1")
-    a.call("BULK_SEND_POSITION2")
+    # 第243版容量圧縮: 単一呼出元のバルク送出をインライン化（計8バイト）。
+    # 共通BEGIN/ENDとPIO列・データ・状態更新は維持する。
+    a.ld_a(BULK_POSITION1_OBSERVED_RESPONSE)
+    a.call("BULK_SEND_CONST")
+    a.ld_a(5632 // 256)
+    a.call("BULK_SEND_CONST")
     a.ld_hl_imm(BULK_DATA + 4 * 256)
-    a.call("BULK_SEND_POSITION3")
+    a.label("BULK_SEND_POSITION3")
+    a.call("BULK_SEND_BEGIN")
+    a.ld_a_hl()
+    a.out_a(P_PIO_A)
+    if BULK_POSITION3_FD_CANDIDATE >= 0:
+        a.ld_a(BULK_POSITION3_FD_CANDIDATE & 0xFF)
+    a.out_a(P_PIO_B)
+    a.inc_hl()
+    a.call("BULK_SEND_END")
     # 起動時バルク5631組。送信・待機はBCを保存する。
     a.ld_bc_imm(5631)
     a.label("_bulk_block_item")
-    a.call("BULK_SEND_ONE")
+    a.label("BULK_SEND_ONE")
+    a.call("BULK_SEND_BEGIN")
+    # ---- 第61版・m7bc: 2本のチャンネルへ送るバイトの組み方を訂正した。
+    # 第60版までは「偶数バイトを $FD、奇数バイトを $FC」に振り分けていたが、
+    # 実測では**公式は $FC に送ったバイトの「次」のバイトを $FD に送る**。
+    # 公式の$FD列と自作の$FD列を照合すると 公式[i] == 自作[i+1] が
+    # 2998/3000(99.9%)で成立した——つまり自作は$FD側だけ1バイト手前を
+    # 送っていた。$FC側（適合条件1の対象、5635件）はこの訂正で変わらない。
+    a.inc_hl()
+    a.ld_a_hl()                          # D[2i+1] → $FC（main IN $FD）
+    a.out_a(P_PIO_A)
+    a.inc_hl()
+    a.ld_a_hl()                          # D[2i+2] → $FD（main IN $FC）
+    a.out_a(P_PIO_B)
+    a.call("BULK_SEND_END")
     a.dec_bc()
     a.ld_a_b()
     a.or_c()
     a.jr_nz("_bulk_block_item")
-    a.call("BULK_SEND_FINAL_DUPLICATE")
+    a.label("BULK_SEND_FINAL_DUPLICATE")
+    a.call("BULK_SEND_BEGIN")
+    a.ld_a_hl()
+    a.out_a(P_PIO_A)
+    a.out_a(P_PIO_B)
+    a.out_imm(0xFF, PH_SEND_DATA_CLR)
+    # ---- 第59版・m7ba: バルク終端の合図。公式は最後のバイトを送ったあと
+    # `OUT $FF,0x08` に続けて **`OUT $FF,0x91`** を出す（4条件——独立3実行と
+    # 別条件のd3_rw——で1バイトも違わず一致）。この0x91は起動手順2
+    # （1.16節）と同じ値で、意味は未確定のまま。
+    # **これが無いとmainは次へ進まず、両者が$FEを互いにポーリングし合って
+    # 固着する**（混成実測で100万件超のポーリングを観測）。
+    a.out_imm(0xFF, BOOT_FF_VALUE)
+    a.call("_bulk_wait_ack_done")
     # ---- 第62版・m7bd: バルクを送り終えたら**受信の進行状態を畳む**。
     # 実測では、バルク直後にmainが送ってくる6バイト要求（既知の要求
     # グループ9と同じ並び）に対し、公式subはそのグループの応答を返す。
@@ -3528,58 +3582,10 @@ def build_subrom(break_write_ack=False,
     a.ld_mem_a(POST_BULK_ACTIVE)
     a.jp("IDLE_DISPATCH")
 
-    a.label("BULK_SEND_ONE")
-    a.call("BULK_SEND_BEGIN")
-    # ---- 第61版・m7bc: 2本のチャンネルへ送るバイトの組み方を訂正した。
-    # 第60版までは「偶数バイトを $FD、奇数バイトを $FC」に振り分けていたが、
-    # 実測では**公式は $FC に送ったバイトの「次」のバイトを $FD に送る**。
-    # 公式の$FD列と自作の$FD列を照合すると 公式[i] == 自作[i+1] が
-    # 2998/3000(99.9%)で成立した——つまり自作は$FD側だけ1バイト手前を
-    # 送っていた。$FC側（適合条件1の対象、5635件）はこの訂正で変わらない。
-    a.inc_hl()
-    a.ld_a_hl()                          # D[2i+1] → $FC（main IN $FD）
-    a.out_a(P_PIO_A)
-    a.inc_hl()
-    a.ld_a_hl()                          # D[2i+2] → $FD（main IN $FC）
-    a.out_a(P_PIO_B)
-    a.jr("BULK_SEND_END")
-
-    a.label("BULK_SEND_POSITION3")
-    a.call("BULK_SEND_BEGIN")
-    a.ld_a_hl()
-    a.out_a(P_PIO_A)
-    if BULK_POSITION3_FD_CANDIDATE >= 0:
-        a.ld_a(BULK_POSITION3_FD_CANDIDATE & 0xFF)
-    a.out_a(P_PIO_B)
-    a.inc_hl()
-    a.jr("BULK_SEND_END")
-
-    a.label("BULK_SEND_FINAL_DUPLICATE")
-    a.call("BULK_SEND_BEGIN")
-    a.ld_a_hl()
-    a.out_a(P_PIO_A)
-    a.out_a(P_PIO_B)
-    a.out_imm(0xFF, PH_SEND_DATA_CLR)
-    # ---- 第59版・m7ba: バルク終端の合図。公式は最後のバイトを送ったあと
-    # `OUT $FF,0x08` に続けて **`OUT $FF,0x91`** を出す（4条件——独立3実行と
-    # 別条件のd3_rw——で1バイトも違わず一致）。この0x91は起動手順2
-    # （1.16節）と同じ値で、意味は未確定のまま。
-    # **これが無いとmainは次へ進まず、両者が$FEを互いにポーリングし合って
-    # 固着する**（混成実測で100万件超のポーリングを観測）。
-    a.out_imm(0xFF, BOOT_FF_VALUE)
-    a.jr("_bulk_wait_ack_done")     # 末尾呼び出し（第70版容量圧縮）
-
     a.label("BULK_SEND_BEGIN")
     a.call("WAIT_FE_RECV_ACK_DONE")     # bit0=0
     a.out_imm(0xFF, PH_SEND_DATA_SET)    # 09
     a.jp("WAIT_FE_RECV_DATA_READY")     # bit0=1、末尾呼び出し
-
-    a.label("BULK_SEND_POSITION1")
-    a.ld_a(BULK_POSITION1_OBSERVED_RESPONSE)
-    a.jr("BULK_SEND_CONST")
-
-    a.label("BULK_SEND_POSITION2")
-    a.ld_a(5632 // 256)                # 第46版: 定常転送組数（直下へ合流）
 
     # ---- 第71版容量圧縮: 上の5入口で同一だった開始・終了I/O列を共有する。
     # POSITION1/2はさらに、Aで渡す定数以外が同一なので本体も共有する。 ----
@@ -3989,6 +3995,11 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
             lo = a.labels[start]
             hi = a.labels[end] if end else lo + 12
             protected.update(range(lo, hi))
+    # 第243版: ATNなしの時間を合わせたJPをJRへ短縮しない。
+    for start, end in (("_idle_atn_check", "_idle_response_active"),
+                       ("_send_pair_first_ack", "_send_pair_ack_check")):
+        if start in a.labels:
+            protected.update(range(a.labels[start], a.labels[end]))
     saved = 0
     for kind, pc, size, text in a._emit_asm:
         raw = bytes(a.code[pc:pc + size])
