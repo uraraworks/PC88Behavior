@@ -5,7 +5,17 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/l3_service'))
-from subrom_atn_selftest import CPU, Peer, sub
+from subrom_atn_selftest import CPU as BaseCPU, Peer, sub
+
+
+class CPU(BaseCPU):
+    # 固定入口・再試行を含め、B126の保守的な32B見積りを超えないこと。
+    lowest_sp = sub.STACK
+
+    def push(self, value):
+        super().push(value)
+        CPU.lowest_sp = min(CPU.lowest_sp, self.sp)
+        assert self.sp >= sub.STACK - sub.STACK_REQUIRED
 
 
 class FDC:
@@ -263,7 +273,7 @@ def main():
         assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
                                  [0x46, (track & 1) * 4, track >> 1,
                                   track & 1, 3, 1, 16, 14, 255]]
-    print(f'PASS: 既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B）')
+    print(f'PASS: 既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
 
 
 if __name__ == '__main__':

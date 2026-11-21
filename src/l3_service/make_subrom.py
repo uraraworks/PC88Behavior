@@ -925,7 +925,7 @@ install_note_templates(Asm, _ASM_TEMPLATES)
 # 末尾0x7400まで使うため、空きは0x7400-0x7FFFしか無い）。docs/notes/
 # m7ak-exchange14-read3-stack-overlap.md参照。書き込み専用領域の外
 # （0x7400-0x7FFF）の上端へ逃がす。
-# 第241版: スタック用の予約は7FC9〜7FFF（55バイト）。SP初期値は維持する。
+# 第246版・B126: 状態/ヘッダは7F80〜7FBF、スタックは7FC0〜7FFF（64B）。
 STACK      = 0x7FFE
 # 第223版・1.36b節: 読み要求 0x02 の P1 は読むセクタの数で、データは
 # 256×P1 バイト続けて main へ渡る（P1 は最大16、16セクタ/トラック）。
@@ -940,89 +940,93 @@ SECTOR_BUF_MAX_SECTORS = 17
 # ---- 第13版でREQ_HDRの領域を8バイトから拡張（下のREQ_HDR_CAPACITY参照）。
 #      1.36c: 実行コード用領域と読み・起動バルクの外へ置く。
 #      固定入口追加時: 状態ページの空きへ集め、STATE_ACCESSを共用する。 ----
-REQ_HDR    = 0x7EB0    # 要求ヘッダの受信バッファ（先頭REQ_HDR_CAPACITYバイトまで格納）
+REQ_HDR    = 0x7FB0    # 要求ヘッダの受信バッファ（先頭REQ_HDR_CAPACITYバイトまで格納）
 REQ_HDR_CAPACITY = 16  # 第13版で8→16へ拡張。1.18節の最大12バイトのラウンドに余裕を持たせる
 
 # ---- ディスパッチャの進行状態（第9版で追加。上のdocstring「プリミティブ
 #      1回ごとにディスパッチャへ戻る」参照）----
-HDR_PTR     = 0x7E80   # 状態ページの基点。旧受信ポインタは故障注入版の初期化だけに残す
-RESP_PTR    = 0x7E82   # 2バイト: 応答送信中の読み出し位置(SECTOR_BUF..SECTOR_BUF+256)
-RESP_ACTIVE = 0x7E84   # 1バイト: 0=応答フェーズでない、非0=応答送信中
+HDR_PTR     = 0x7F80   # 状態ページの基点。旧受信ポインタは故障注入版の初期化だけに残す
+RESP_PTR    = 0x7F82   # 2バイト: 応答送信中の読み出し位置(SECTOR_BUF..SECTOR_BUF+256)
+RESP_ACTIVE = 0x7F84   # 1バイト: 0=応答フェーズでない、非0=応答送信中
 # ---- 第12版で追加。FDC_IN/FDC_OUTが「タイムアウトした／待たずに相手が
 #      フェーズを終えていた」ことを検出したら1を立てる。同一FDCコマンド
 #      呼び出し列の残りのFDC_IN/FDC_OUTはこれを見て即座に戻り、ポートに
 #      触れない（上のモジュールdocstring「FDC結果/コマンドフェーズの
 #      終了判定とタイムアウト時の中止」節参照）。仕様書に根拠の無い、
 #      この実装だけの判断。 ----
-FDC_ABORT   = 0x7E85   # 1バイト: 0=正常、非0=このFDCコマンドは中断済み
+FDC_ABORT   = 0x7F85   # 1バイト: 0=正常、非0=このFDCコマンドは中断済み
 # ---- 第13版で追加。RECV完遂ごとにインクリメントする「run内で受け取った
 #      バイト数」のカウンタ。REQ_HDR_CAPACITY到達後は格納だけ止めるが
 #      カウンタ自体は0xFFで飽和するまで増え続ける（上のモジュールdocstring
 #      「run境界駆動への書き換え」節参照）。 ----
-RUN_LEN     = 0x7E86   # 1バイト: 現在のrunで受け取ったバイト数（run開始時に0へ初期化）
+RUN_LEN     = 0x7F86   # 1バイト: 現在のrunで受け取ったバイト数（run開始時に0へ初期化）
 # ---- 第29版で追加。交換#3ではSECTOR_BUFを直接RESP_ACTIVEへ接続せず、
 #      内部状態1バイトの応答を先に返す。続く交換#4の2バイト要求が完了した
 #      時点でSECTOR_BUFの256バイト応答を開始する。 ----
-SECTOR_READY = 0x7E87  # 1バイト: 交換#4へ渡す256バイトがSECTOR_BUFに準備済み
-EXCHANGE3_RESPONSE_PENDING = 0x7E88  # 1バイト: 交換#3の内部状態応答が未送信
-ROUND0_RESPONSE_PENDING = 0x7E89  # 1バイト: 起動系列最初の観測応答が未送信
-EXCHANGE3_REQUEST_ACTIVE = 0x7E8A  # 1バイト: 第32版の2/5/1分節要求を受信中
-BOOT_SINGLE_RESPONSE_COUNT = 0x7E8B  # 1バイト: 起動時交換順序（値に依存しない）
-BOOT_READ_PAIR_STAGE = 0x7E8C  # 1バイト: 0=交換#3/#4中, 1=交換#6待ち, 2=交換#7待ち, 3=交換#11待ち, 4=交換#12待ち, 5=完了
-REQ_H = 0x7E8D       # 第42版: READ DATAのH。交換#11以外は0
-REQ_UNIT_HEAD = 0x7E8E  # 第42版: drive=0 | (REQ_H bit0 << 2)
-BULK_BLOCKS = 0x7E8F    # 第44版: 高速バルクの残り256件ブロック数
-BULK_DEST = 0x7E90      # 2バイト: 交換#14複数セクタREADの格納先
-BULK_SECTORS = 0x7E92   # 1バイト: 同READのデータ部セクタ数
-BULK_EOT = 0x7E93       # 1バイト: 同READのEOT
-BULK_C = 0x7E94         # 1バイト: 同READのC/SEEK対象
-BULK_H = 0x7E95         # 1バイト: 同READのH
-BULK_R = 0x7E96         # 1バイト: 同READの開始R
-BULK_UNIT_HEAD = 0x7E97 # 1バイト: 同READのunit/head
+SECTOR_READY = 0x7F87  # 1バイト: 交換#4へ渡す256バイトがSECTOR_BUFに準備済み
+EXCHANGE3_RESPONSE_PENDING = 0x7F88  # 1バイト: 交換#3の内部状態応答が未送信
+ROUND0_RESPONSE_PENDING = 0x7F89  # 1バイト: 起動系列最初の観測応答が未送信
+EXCHANGE3_REQUEST_ACTIVE = 0x7F8A  # 1バイト: 第32版の2/5/1分節要求を受信中
+BOOT_SINGLE_RESPONSE_COUNT = 0x7F8B  # 1バイト: 起動時交換順序（値に依存しない）
+BOOT_READ_PAIR_STAGE = 0x7F8C  # 1バイト: 0=交換#3/#4中, 1=交換#6待ち, 2=交換#7待ち, 3=交換#11待ち, 4=交換#12待ち, 5=完了
+REQ_H = 0x7F8D       # 第42版: READ DATAのH。交換#11以外は0
+REQ_UNIT_HEAD = 0x7F8E  # 第42版: drive=0 | (REQ_H bit0 << 2)
+BULK_BLOCKS = 0x7F8F    # 第44版: 高速バルクの残り256件ブロック数
+BULK_DEST = 0x7F90      # 2バイト: 交換#14複数セクタREADの格納先
+BULK_SECTORS = 0x7F92   # 1バイト: 同READのデータ部セクタ数
+BULK_EOT = 0x7F93       # 1バイト: 同READのEOT
+BULK_C = 0x7F94         # 1バイト: 同READのC/SEEK対象
+BULK_H = 0x7F95         # 1バイト: 同READのH
+BULK_R = 0x7F96         # 1バイト: 同READの開始R
+BULK_UNIT_HEAD = 0x7F97 # 1バイト: 同READのunit/head
 BULK_DATA = 0x4400      # 第2〜第5 READを連続保持（末尾0x7400）
-# 第241版: 0x11の本体だけを保持する256バイト。通常受信・0x0C・0x16は使わない。
-# 公開入口の固定作業域7F0B〜7F13を飛び越す2区間。循環添字は不要。
-WRITE_BUF_RANGES = ((0x7EC0, 0x7F0B), (0x7F14, 0x7FC9))
+# 第246版・B126追補: 0x11は読みデータ領域の先頭256Bを共有する。
+# 1要求ずつ完了し、WRITEへ移った時点で未消費READは放棄する（1.35a/1.36c）。
+WRITE_BUF_RANGES = ((SECTOR_BUF, SECTOR_BUF + 256),)
+# 旧2区間の切替（75バイト後）の11Tを維持するための比較位置。
+WRITE_TIMING_BOUNDARY = (WRITE_BUF_RANGES[0][0] + 75) & 255
 WRITE_BUF = WRITE_BUF_RANGES[0][0]
 WRITE_BUF_END = WRITE_BUF_RANGES[-1][1]
 assert sum(hi - lo for lo, hi in WRITE_BUF_RANGES) == 256
 assert SECTOR_BUF & 0xFF == 0 and SECTOR_BUF >= BULK_DATA
-# 旧WRITE_IDX/PREV/TMP/PREV2の7E98〜7E9A・7EA2は未使用。
+# 旧WRITE_IDX/PREV/TMP/PREV2の7F98〜7F9A・7FA2は未使用。
 # ---- 第55版・m7aw: 交換#14のREAD準備をテーブル駆動にしたときの作業領域。
 # ROM上の6バイトエントリ(c_pos, r_pos, sectors, dest_lo, dest_hi, h_xor)を
 # ここへ複写してから使う。 ----
-BR_CPOS = 0x7E9C
-BR_RPOS = 0x7E9D
-BR_SECT = 0x7E9E
-BR_DEST = 0x7E9F        # 2バイト
-BR_HXOR = 0x7EA1
+BR_CPOS = 0x7F9C
+BR_RPOS = 0x7F9D
+BR_SECT = 0x7F9E
+BR_DEST = 0x7F9F        # 2バイト
+BR_HXOR = 0x7FA1
 # ---- 第69版・m7bw: window(a)のrun先頭と飽和位置。
 # REQ_HDR/RUN_LENとは独立させる。第70版・m7byではm7bxの20標本で等価だった
 # 5規則のうちREAD完走履歴を選ぶ。K00列Bは既存の交換#3状態機械が
 # READ完走後・累積8件目として一意に到達するため、追加RAMなしで結線する。 ----
-WINDOW_RUN_POS = 0x7EA3
-WINDOW_RUN_HEAD = 0x7EA4
-LAST_ST0 = 0x7EA5        # 1バイト: 直前の結果フェーズの1件目(ST0)。m7lm
-WRITE_LAST_S = 0x7EA7   # 直前の単発受信。WRITE要求の前置Sを検証する
+WINDOW_RUN_POS = 0x7FA3
+WINDOW_RUN_HEAD = 0x7FA4
+LAST_ST0 = 0x7FA5        # 1バイト: 直前の結果フェーズの1件目(ST0)。m7lm
+WRITE_LAST_S = 0x7FA7   # 直前の単発受信。WRITE要求の前置Sを検証する
 # 第223版・1.36b節: 直前READで読む（＝mainへ渡す）データの終わりの上位バイト。
 # SECTOR_BUFは256境界に整列しているので、送信位置の上位バイトがこれに
 # 達したところで 256×セクタ数 を送り終えている。FDC_READ_SECTORS が書く。
-READ_END_HI = 0x7EA8
+READ_END_HI = 0x7FA8
 # 第223版・1.36b節「main が 256×P1 を超えて受け取ろうとしても、それ以上は
 # 渡らない」: 一般READのデータ応答（1.37節の 0x12 で開始）を始めたら非0に
 # する。非0の間は、データを送り終えたあとの main の受信要求に何も送らない。
 # 1.36cの復帰入口では、次のREAD後の0x06を待つ間の早すぎる応答も抑止する。
 # 次に main から受信したとき（RESET_HDR_RUN）0に戻す。
-DATA_RESPONSE_CLOSED = 0x7EA9
-ENTRY_REQUEST_ACTIVE = 0x7EAA  # 00EDの1要求実行中だけ非0。MAIN_LOOPで初期化
+DATA_RESPONSE_CLOSED = 0x7FA9
+ENTRY_REQUEST_ACTIVE = 0x7FAA  # 00EDの1要求実行中だけ非0。MAIN_LOOPで初期化
 # 第223版・1.36a節: 0x17,m で受けた m をそのまま保持する（0=未受信）。
 # 読み要求の論理トラック変換は、ドライブ1（m bit0）／ドライブ2（m & 0x0E）で決める。
-LOGICAL_TRACK_FLAGS = 0x7EA6
+LOGICAL_TRACK_FLAGS = 0x7FA6
 # 1.36c: 常駐作業域はコード用領域・読みバッファ・起動バルクと分離する。
-# 状態とヘッダは7E80〜7EBF。起動時はヘッダ直前までを初期化する。
-assert HDR_PTR == 0x7E80 and REQ_HDR + REQ_HDR_CAPACITY <= 0x7F00
-assert REQ_HDR + REQ_HDR_CAPACITY <= WRITE_BUF < WRITE_BUF_END < STACK
-assert 0x7F13 < STACK <= 0x7FFF
+# 状態とヘッダは7F80〜7FBF。固定入口7F0B〜7F13とスタックを避ける。
+STACK_BOTTOM = 0x7FC0
+STACK_REQUIRED = 32  # 02D5→READ→FDC_WAIT→状態アクセス28B + 割込み4B
+assert HDR_PTR == 0x7F80 and REQ_HDR + REQ_HDR_CAPACITY <= STACK_BOTTOM
+assert STACK_BOTTOM <= STACK - STACK_REQUIRED and STACK <= 0x7FFF
+assert WRITE_BUF == SECTOR_BUF and WRITE_BUF_END == SECTOR_BUF + 256
 # 第55版・m7aw: 交換#14のREAD準備表。**ここが唯一の定義**である。
 # 呼び出し側と表本体の両方がこれを見る（第55版の最初の実装では両方に
 # タプルを書いてしまい、呼び出し側の値は使われない死んだ複製になっていた
@@ -1039,7 +1043,7 @@ BULK_READ_TABLE = (
 # 第56版・m7axで C を制御レコード（データ部の直前2バイト目の論理トラック）から
 # 導くようにしたため不要になり削除した。番地は第67版・m7bjで
 # POST_BULK_ACTIVEとして再利用する。
-POST_BULK_ACTIVE = 0x7E9B  # 第67版・1.36節: BULK_SEND完了後にのみ非0にする。
+POST_BULK_ACTIVE = 0x7F9B  # 第67版・1.36節: BULK_SEND完了後にのみ非0にする。
 # 1.36節の先頭バイト表引き（0x02→run長5）は「バルク直後」の受信runで
 # 実測したものであり、起動時の交換#6/#7/#11/#12/#14（stage==5到達前、
 # または交換#14自身の12バイト要求。BOOT_READ_PAIR_STAGEだけではbulk前後を
@@ -1396,7 +1400,7 @@ def build_subrom(break_write_ack=False,
     a.out_imm(P_F8, F8_CONTROL_VALUE)
     a.ret()
 
-    # 7E80..7EBF の読書きを共有。RST直後は下位番地、bit7は書込み。
+    # 7F80..7FBF の読書きを共有。RST直後は下位番地、bit7は書込み。
     # bit6のみは下位5ビットをOUT FF、bit6・7両方なら読取り＋OR A。
     # 通常の読書きはAF（読取り時のA以外）・BC・DE・HLを保存し、戻り番地を1進める。
     a.label("STATE_ACCESS")
@@ -2270,7 +2274,7 @@ def build_subrom(break_write_ack=False,
     # にしかならなかったため、WRITE専用値に分ける。
     a.ld_a(0x10); a.call("FDC_OUT_EOT_GPL_DTL")   # EOT = 1トラックのセクタ数（GPL・DTLは共有列）
 
-    # データフェーズ: 受信順に256バイト。公開入口の固定作業域を飛ばす。
+    # データフェーズ: SECTOR_BUFの先頭から受信順に256バイト。
     a.ld_hl_imm(WRITE_BUF)
     if break_write_data_window:
         # tools/verify_l3.sh の書き込み検証が検出力を持つことを確認する
@@ -2612,16 +2616,16 @@ def build_subrom(break_write_ack=False,
     a.ld_mem_a(SECTOR_READY)
     a.jp("IDLE_DISPATCH")
 
-    # 256バイト専用の前進。7EC0から256回の範囲ではL=0Bは7F0Bだけ。
-    # BC/DEを保存。最後はHL=7FC9となり、スタックへは書かない。
+    # 第246版: 連続256バイトを前進する。75バイト後だけ旧区間切替と
+    # 同じ11Tを加える。LD Lは同じ値を再設定し、PIO/FDCの全I/O時刻を保つ。
     a.label("WRITE_STORE")
     a.ld_hl_a()
     a.label("WRITE_NEXT")
     a.inc_hl()
     a.ld_a_l()
-    a.cp_n(WRITE_BUF_RANGES[0][1] & 255)
+    a.cp_n(WRITE_TIMING_BOUNDARY)
     a.ret_nz()
-    a.ld_l_n(WRITE_BUF_RANGES[1][0] & 255)
+    a.ld_l_n(WRITE_TIMING_BOUNDARY)
     a.ret()
 
     # ---- 第55版・m7aw: 交換#14のREAD準備（共通ルーチン）。
