@@ -57,7 +57,8 @@ wb_beep_stmt:
     JR Z,wb_write
     LD A,WB_ON
 wb_write:
-    OUT (WB_PORT),A
+    RST MM_PORT40_WRITE
+    NOP
     JP fn_ok
 wb_plain:
     CALL wb_bell
@@ -66,7 +67,8 @@ wb_plain:
 ; 引数なしのBEEPと誤り表示の音・BELの出力: bit5を立て、一定時間のあと下げる
 wb_bell:
     LD A,WB_ON
-    OUT (WB_PORT),A
+    RST MM_PORT40_WRITE
+    NOP
     LD BC,04000h
 wb_wait:
     DEC BC
@@ -74,7 +76,8 @@ wb_wait:
     OR C
     JR NZ,wb_wait
     LD A,WB_OFF
-    OUT (WB_PORT),A
+    RST MM_PORT40_WRITE
+    NOP
     RET
 
 ; ---- LOCATE の本体（第5.2節）。桁・行は現在のWIDTHの範囲へ丸める（範囲外は最大値。

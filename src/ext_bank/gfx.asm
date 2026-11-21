@@ -659,7 +659,8 @@ gx_sa_nopage:
 gx_sa_nosw:
     LD A,C
     LD (MM_SCR_P31),A
-    OUT (031h),A
+    RST MM_PORT31_WRITE
+    NOP
     LD A,(MM_GFX_SM)
     BIT 3,A
     JP Z,gx_ok

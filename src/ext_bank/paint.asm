@@ -181,6 +181,9 @@ pt_space:
     LD HL,MM_PA_BITMAP_TEMP
     LD BC,MM_PAINT_BITMAP_TEMP_SIZE
     CALL pt_zero
+    LD HL,MM_PA_BITMAP_MIDDLE
+    LD BC,MM_PAINT_BITMAP_MIDDLE_SIZE
+    CALL pt_zero
     LD HL,MM_PA_BITMAP_TAIL
     LD BC,MM_PAINT_BITMAP_TAIL_SIZE
     CALL pt_zero
@@ -610,20 +613,7 @@ pt_pm:
 pt_map:                         ; 実VRAM番地→矩形内の仮想番地→訪問ビット
     LD DE,(PA_OFF)
     ADD HL,DE
-pt_mapv:                        ; 仮想C000〜FE7F→固定域3つと空きヒープ
-    LD A,H
-    CP 0C4h
-    LD DE,MM_PA_BITMAP_LOW-MM_GVRAM_BASE
-    JR C,pt_mapped
-    CP MM_PA_VIDEO_TAIL>>8
-    LD DE,MM_PA_BITMAP_TEMP-MM_PA_VIDEO_SECOND
-    JR C,pt_mapped
-    CP 0CCh
-    LD E,(MM_PA_BITMAP_TAIL-MM_PA_VIDEO_TAIL)&255
-    JR C,pt_mapped
-    LD DE,(PA_MAP)
-pt_mapped:
-    ADD HL,DE
-    RET
+pt_mapv:
+    JP MM_PA_MAPV
 
 PAINT_CORE_END:

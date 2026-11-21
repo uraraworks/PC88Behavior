@@ -24,12 +24,12 @@ class Region:
 
 
 REGIONS = (
-    Region('ARRAY_WORK', 0xE662, 96, '一時', '配列添字32個・確保/探索。評価中の添字はCPUスタックへ退避し、全式の整数化完了後だけ数値変換作業域を再利用', 'normal'),
+    Region('ARRAY_WORK', 0x826A, 96, '一時', '配列添字32個・確保/探索。評価中の添字はCPUスタックへ退避。B125予約を避けた独立作業域', 'normal'),
     Region('SINGLE', 0xE600, 98, '一時', '単精度演算・PEEK/POKE値受渡し', 'normal'),
     Region('FIN', 0xE662, 46, '一時', '単精度文字列入力', 'normal'),
     Region('FOUT', 0xE690, 44, '一時', '単精度文字列出力', 'normal'),
     Region('TRUNC', 0xE6BC, 3, '一時', '単精度整数化', 'normal'),
-    Region('DOUBLE_WORK', 0xE6BF, 106, '一時', '展開倍精度・演算', 'normal'),
+    Region('DOUBLE_WORK', 0x8200, 106, '一時', '展開倍精度・演算', 'normal'),
     Region('DOUBLE', 0xE729, 162, '一時', '倍精度演算・文字列入出力', 'normal'),
     Region('VALUE_STACK', 0xE7CB, 288, '一時', '式評価32スロット×9B', 'normal'),
     Region('LITERAL', 0xE8EB, 35, '一時', '式スタック位置・字句・整数乗算', 'normal'),
@@ -110,7 +110,9 @@ REGIONS = (
     Region('PAINT_BITMAP_LOW', 0x8000, 1024, '一時', 'PAINT訪問ビット先頭。利用者領域8400の手前（1024B）', 'normal'),
     Region('N_RELAY', 0xFF9D, 31, '保持', 'N ROM呼び出しの固定中継', 'normal'),
     Region('N_PROBE_RELAY', 0xFFDC, 15, '保持', 'N ROM有無の固定検査中継', 'normal'),
-    Region('PAINT_BITMAP_TEMP', 0xE600, 1792, '一時', 'PAINT訪問ビット。引数評価完了後のみ使い、式評価・文字列・LINEの一時域を再利用', 'normal'),
+    Region('PAINT_BITMAP_TEMP', 0xE600, 193, '一時', 'PAINT訪問ビット。引数評価完了後のみ使い、式評価・文字列・LINEの一時域を再利用', 'normal'),
+    Region('PORT_SHADOW', 0xE6C1, 3, '保持', 'B125: OUT40/31の控えとE6C3予約（割込みレベルの控え）', 'normal'),
+    Region('PAINT_BITMAP_MIDDLE', 0xE6C4, 1599, '一時', 'PAINT訪問ビット。E6C1〜E6C3を飛ばす', 'normal'),
     Region('PAINT_BITMAP_TAIL', 0xED40, 256, '一時', 'PAINT訪問ビット末尾。ED36フック予約を避ける', 'normal'),
     Region('SCREEN_HOOK', 0xED36, 10, '保持', 'B122: 画面初期化フック。リセット時だけ先頭にRET', 'normal'),
     Region('PAINT_WORK', 0xEE4E, 74, '一時', 'PAINT文の作業（境界色・塗り色の埋め値、タイルの長さと行数、開始点・区間・行頭、訪問ビットと反復走査の位置。l4-graphics.md 第11節）', 'normal'),
@@ -155,20 +157,21 @@ OVERLAPS = {
 for _name in ('STRING_ARG', 'STRING_ACC', 'STRING_WORK'):
     OVERLAPS[frozenset(('SEQ_FORMAT_BACKUP', _name))] = '式評価後のファイル出力中だけ利用し、USINGの作業を単位境界の媒体処理から保護する。STRING_WORKの2Bは保存復元する。'
 
-for _bitmap in ('PAINT_BITMAP_LOW', 'PAINT_BITMAP_TEMP', 'PAINT_BITMAP_TAIL'):
+for _bitmap in ('PAINT_BITMAP_LOW', 'PAINT_BITMAP_TEMP', 'PAINT_BITMAP_MIDDLE', 'PAINT_BITMAP_TAIL'):
     _area = next(r for r in REGIONS if r.name == _bitmap)
     for _region in REGIONS:
-        if (_region.name != _bitmap and _region.name != 'SCREEN_HOOK'
+        if (_region.name != _bitmap and _region.name not in ('SCREEN_HOOK', 'PORT_SHADOW')
                 and _region.profile == 'normal'
                 and _region.base < _area.base + _area.size
                 and _region.base + _region.size > _area.base):
             OVERLAPS[frozenset((_bitmap, _region.name))] = 'PAINT訪問ビットは引数評価後のみ使用し、式評価・LIST・文字列・LINE・CIRCLE・ディスク文と排他的。'
 
-for _region in REGIONS:
-    if _region.name != 'ARRAY_WORK' and _region.profile == 'normal' and _region.base < 0xE6C2 and _region.base + _region.size > 0xE662:
-        OVERLAPS[frozenset(('ARRAY_WORK', _region.name))] = '添字の評価・整数化完了後に配列作業値を書く。再入中の名前と添字はCPUスタックに保持し、値の数値変換は要素解決後に行う。PAINT訪問ビットは引数評価後だけ使う。'
 
 FIELDS = {
+    'MM_GAME_WA_E6C1': ('PORT_SHADOW', 0),
+    'MM_GAME_WA_E6C2': ('PORT_SHADOW', 1),
+    'MM_GAME_WA_E6C3': ('PORT_SHADOW', 2),
+    'MM_PA_BITMAP_MIDDLE': ('PAINT_BITMAP_MIDDLE', 0),
     'MM_RUN_INPUT_COUNT': ('SEQ_STATE', 35),
     'MM_RUN_INPUT_VARS': ('SEQ_STATE', 36),
     'MM_SQ_HANDLES': ('SEQ_STATE', 0),
@@ -1106,12 +1109,14 @@ ALIASES = {
 }
 
 CONSTANTS = {
+    "MM_PORT_RECORD_OUT": 0x1A6,
+    "MM_PA_MAPV": 0x3B,
+    "MM_PORT31_WRITE": 0x08,
+    "MM_PORT40_WRITE": 0x20,
     # main-rom-entry.md 1.5.1・1.5.2・1.6: ゲームと共有する固定作業域。
     # BASIC側の領域と重なるため、新たな占有領域ではなく仕様上の番地。
     'MM_GAME_WA_E60D': 0xE60D,  # 7071の11DF相当が進む作業域
     'MM_GAME_WA_E6C0': 0xE6C0,
-    'MM_GAME_WA_E6C1': 0xE6C1,
-    'MM_GAME_WA_E6C3': 0xE6C3,
     'MM_GAME_WA_E6C4': 0xE6C4,
     'MM_GAME_WA_E6C5': 0xE6C5,
     'MM_GAME_WA_E6CF': 0xE6CF,

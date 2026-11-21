@@ -281,21 +281,7 @@ rf_transfer_file:
 ; l4-program.md 第12節。値の検査後に30h bit3だけを変更する。
 ; OUT文の30h・31hの写しを実際の出力と同時に更新する。
 RECORD_OUT:
-    LD A,C
-    CP 0x30
-    LD A,E
-    JR NZ,record_out_31
-    LD (MM_SCR_P30),A
-    JR record_out_write
-record_out_31:
-    LD A,C
-    CP 0x31
-    LD A,E
-    JR NZ,record_out_write
-    LD (MM_SCR_P31),A
-record_out_write:
-    OUT (C),A
-    RET
+    JP MM_PORT_RECORD_OUT
 
 ; 種別0x80を含む非ASCII形式は本文を読まず誤り59にする。
 mc_load_program_type:

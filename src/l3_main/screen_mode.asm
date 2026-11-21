@@ -38,7 +38,8 @@ wb_wa_zt:
     AND 0E7h                   ; 7071: カラー80x25からbit3・4を落とす
 wb_wa_31:                      ; 1: OUT 0x31（20行0x19／25行0x39）。垂直同期ごとに同じ値を出す
     LD (MM_SCR_P31),A
-    OUT (0x31),A
+    RST MM_PORT31_WRITE
+    NOP
     INC HL
     LD A,C                     ; 2: OUT 0x30（80桁0x23／40桁0x22。差はbit0だけ）
     CP 80
@@ -71,7 +72,8 @@ wb_wa_30store:
     JR Z,wb_wa_reset
     LD A,(MM_GAME_WA_E6C1)
     OR 8                       ; 起動時CRTC設定の同期ビットを立てる
-    OUT (0x40),A
+    RST MM_PORT40_WRITE
+    NOP
 wb_wa_reset:
     XOR A                      ; 3: CRTC RESET
     OUT (0x51),A
@@ -121,5 +123,6 @@ wb_wa_p5:
     RET Z
     LD A,(MM_GAME_WA_E6C1)
     AND 0F7h                   ; 同期ビットを戻し、それ以外はRAM値を保つ
-    OUT (0x40),A
+    RST MM_PORT40_WRITE
+    NOP
     RET

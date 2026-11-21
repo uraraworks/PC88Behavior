@@ -2563,6 +2563,27 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
         raise SystemExit("リセットスタブ直前の配置用埋め草が不足")
     ipl_text = ipl_text.replace(reset_pad, "RESET_STUB:\n", 1)
 
+    # B125: 生成IPLの全直接出力を共通化。NOPで既存配置を保つ。
+    for port, vector in ((0x31, "MM_PORT31_WRITE"), (0x40, "MM_PORT40_WRITE")):
+        ipl_text = ipl_text.replace(f"    OUT (0x{port:02X}),A\n", f"    RST {vector}\n    NOP\n")
+    # リセット先頭7B・IM1/NMIを保ち、既存の埋め草だけを使う。
+    low_start = ipl_text.index("    JP MAIN\n") + len("    JP MAIN\n")
+    low_end = ipl_text.index("    EI\n    RETI\n", low_start)
+    assert ipl_text[low_start:low_end] == "    db 0x00\n" * (0x38 - 7)
+    ipl_text = (ipl_text[:low_start] +
+                (REPO / "src/l3_main/port_shadow.asm").read_text() + ipl_text[low_end:])
+    gap_start = ipl_text.index("    RETI\n") + len("    RETI\n")
+    gap_end = ipl_text.index("    RETN\n", gap_start)
+    assert ipl_text[gap_start:gap_end] == "    db 0x00\n" * (0x66 - 0x3B)
+    ipl_text = (ipl_text[:gap_start] +
+                (REPO / "src/l3_main/paint_map.asm").read_text() + ipl_text[gap_end:])
+
+    stub_end = ipl_text.index("    JP MAIN\n", ipl_text.index("RESET_STUB:\n")) + len("    JP MAIN\n")
+    vec_start = ipl_text.index("VEC_TABLE:\n", stub_end)
+    assert ipl_text[stub_end:vec_start] == "    db 0x00\n" * (0x200 - 0x1A6)
+    ipl_text = (ipl_text[:stub_end] +
+                (REPO / "src/l3_main/port_record.asm").read_text() + ipl_text[vec_start:])
+
     screen_text = SCREEN_ASM.read_text(encoding="utf-8")
     def build_value(env_name, pattern, fallback, git_args, git_prefix=None):
         value = os.environ.get(env_name)
@@ -2969,6 +2990,7 @@ def build_n_rom(main_rom, main_asm, work, *, enable_l4_selftest=False):
     probe_marker = '    ORG 0 ; ビルド時にMM_N_PROBEへ置換する'
     if source.count(marker) != 1 or source.count(probe_marker) != 1:
         raise SystemExit('N中継のORG置換位置が不正')
+    source = source.replace('    OUT (0x31),A', '    RST MM_PORT31_WRITE\n    NOP')
     source = source.replace(marker, f"    ORG 0x{memmap.CONSTANTS['MM_N_ROM_CALL']:04X}")
     source = source.replace(probe_marker, f"    ORG 0x{memmap.CONSTANTS['MM_N_PROBE']:04X}")
     relay_code, relay_asm = assembled('n_relay_gen.asm', prefix + source)
@@ -2979,6 +3001,7 @@ def build_n_rom(main_rom, main_asm, work, *, enable_l4_selftest=False):
     relay = (relay_code[memmap.CONSTANTS['MM_N_ROM_CALL']:memmap.CONSTANTS['MM_N_ROM_CALL']+31] +
              relay_code[memmap.CONSTANTS['MM_N_PROBE']:memmap.CONSTANTS['MM_N_PROBE']+15].ljust(15, bytes([FILL])))
     complex_source = (REPO / 'src/n_rom/complex_relay.asm').read_text(encoding='utf-8')
+    complex_source = complex_source.replace('    OUT (0x31),A', '    RST MM_PORT31_WRITE\n    NOP')
     complex_source = complex_source.replace(marker, f"    ORG 0x{memmap.CONSTANTS['MM_N_ROM_CALL']:04X}")
     complex_source = complex_source.replace(probe_marker, f"    ORG 0x{memmap.CONSTANTS['MM_N_PROBE']:04X}")
     complex_code, complex_asm = assembled('n_complex_relay_gen.asm', prefix + complex_source)
@@ -3060,7 +3083,7 @@ def build_n_rom(main_rom, main_asm, work, *, enable_l4_selftest=False):
         raise SystemExit('N側L4自己検査が予約領域を超過')
     # 同一番地に必要なルーチンだけを複製する。N表示中のVSYNCフックは
     # N_ACTIVEにより再入側へ必ず分岐し、バンクを呼ぶ通常側には入らない。
-    spans = [(0x0038, 0x003B), (0x0066, 0x0068),
+    spans = [(0x0008, 0x0038), (0x0038, 0x003B), (0x0066, 0x0068),
              (main_asm.labels['VEC_TABLE'], main_asm.labels['VEC_TABLE'] + 6)]
     for first, last in (
         ('KEYSCAN', 'SAFE_VEC'), ('SAFE_VEC', 'SCREEN_INIT'),

@@ -105,6 +105,12 @@ def check_map(regions=memmap.REGIONS):
             # ROM直後から利用者本文8400の直前まで。移設・拡張は許さない。
             if (r.base, r.size) != (0x8000, 1024):
                 errors.append("PAINT固定訪問ビットが8000–83FF外")
+        elif r.name in {'DOUBLE_WORK', 'ARRAY_WORK'}:
+            if not (0x8200 <= r.base < r.base + r.size <= 0x82CA):
+                errors.append(f"数値一時域の予約範囲外: {r.name}")
+        elif r.name == 'PORT_SHADOW':
+            if (r.base, r.size) != (0xE6C1, 3):
+                errors.append('ポート控え予約の番地・サイズが不正')
         elif r.name in {'LIST', 'STRCMP'}:
             if r.base != 0x8100 or r.size > 256:
                 errors.append(f"LIST/文字列比較の予約範囲外: {r.name}")
@@ -129,6 +135,8 @@ def check_map(regions=memmap.REGIONS):
         if max(a.base, b.base) < min(a.base + a.size, b.base + b.size):
             pair = frozenset((a.name, b.name))
             actual.add(pair)
+            if 'PORT_SHADOW' in pair:
+                errors.append(f"E6C1〜E6C3予約との衝突: {a.name}/{b.name}")
             if 'SCREEN_HOOK' in pair:
                 errors.append(f"ED36フック予約との衝突: {a.name}/{b.name}")
             if {'N_RELAY', 'N_PROBE_RELAY'} & pair:
@@ -152,12 +160,13 @@ def check_map(regions=memmap.REGIONS):
     return errors
 
 
-def check_value_stack():
+def check_value_stack(offline=False):
     """本体の32回成功・33回目拒否・破損SP拒否・復元を実Z80で確かめる。"""
     source = (REPO / "src/l4_basic/interp.asm").read_text()
     routines = source[source.index("VAL_STACK_ADDR:\n"):
                       source.index("; VAL_LOAD_CUR_TO_OPA —")]
-    core = next((REPO.parent / "vendor/quasi88-libretro").glob("quasi88_libretro.*"))
+    if not offline:
+        core = next((REPO.parent / "vendor/quasi88-libretro").glob("quasi88_libretro.*"))
     harness = """
     ORG 0
     DI
@@ -251,7 +260,13 @@ ERROR_KIND EQU MM_ERROR_KIND
             code = routines.replace("    CP VAL_STACK_DEPTH\n    JR NC,_vpush_oom\n", "") if fault else routines
             asm = root / "probe.asm"
             asm.write_text(memmap.asm_prelude() + harness + code)
-            rom = z80text.Assembler().assemble(asm)
+            obj = z80text.Assembler()
+            rom = obj.assemble(asm)
+            if offline:
+                from main_rom_numeric_selftest import NumericCPU
+                cpu = NumericCPU(rom); cpu.pc = 0; cpu.run_to(obj.labels['stop'])
+                assert cpu.m[memmap.addresses()['MM_TEXT_BASE']] == (0 if fault else 1)
+                continue
             (root / "N88.ROM").write_bytes(rom + bytes(0x8000 - len(rom)))
             (root / "DISK.ROM").write_bytes(bytes((0x18, 0xFE)) + bytes(0x7FE))
             log = root / "memlog.txt"
@@ -270,6 +285,7 @@ ERROR_KIND EQU MM_ERROR_KIND
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--src", type=Path, default=REPO / "src")
+    ap.add_argument("--offline", action="store_true", help="外部コアを使わず機械語単体検査")
     args = ap.parse_args()
     errors = check_sources(args.src) + check_map()
     if errors:
@@ -338,7 +354,7 @@ def main():
         assert 0xF238 <= addresses[name] < 0xF246
     assert addresses["MM_STACK_INDEX"] == addresses["MM_RUN_CUR_RECORD"] + 81
     assert addresses["MM_STACK_TOP"] == 0xF3C8
-    check_value_stack()
+    check_value_stack(args.offline)
     print("memmap_selftest: OK（段D/E仮置き全廃・利用者領域に固定域なし・25行VRAM禁止・スタック384B/最低384B・分割番地・EQU・重なり・陰性対照7種＋旧仮置き7構造）")
     return 0
 

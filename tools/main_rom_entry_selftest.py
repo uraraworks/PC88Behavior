@@ -884,11 +884,13 @@ def main():
         obj = z80text.Assembler()
         obj.assemble(asmwork/'n88_main_gen.asm')
         code = (rom/'N88.ROM').read_bytes()
+        from main_rom_offline_selftest import b124_cases, b124_fault_cases
+        b124_cases(code); b124_fault_cases(code,obj)
         cycles = idle_cycles(code)
         assert abs(cycles - 3016) <= 8, f'3080 キーなし {cycles} T'
         print(f'PASS: 3080 キーなし {cycles} T', flush=True)
         build.check_pinned_entries(code, obj)
-        print('PASS: 9入口のJP・飛び先・listing非重複', flush=True)
+        print('PASS: 全固定入口のJP・飛び先・listing非重複', flush=True)
         disk, coords = boot_disk(work)
         result = execute(work, rom, disk, 'normal')
         assert result.get(0xDFFF) == 0xA5, f'完了印なし stage={result.get(0xDFFE)} result={result.get(0xDFFF)}'
@@ -973,6 +975,13 @@ def main():
                 pass
             else:
                 raise AssertionError('配置検査が入口+1を見逃した')
+            if address in (0x35D9,0x4047,0x71D9):
+                # 共通の機械語単体検査で戻り値・消去範囲・隣接番兵を確認。
+                try:
+                    b124_cases(mutated)
+                except AssertionError:
+                    continue
+                raise AssertionError(f'{address:04X}: 入口+1故障を見逃した')
             if address == 0x37CC:
                 # 配置故障の検査とは別に、送信を残して AF 保存だけを壊す。
                 # 入口即RETでは全レジスタ保存と同じ戻り値になりうる。
@@ -1004,7 +1013,7 @@ def main():
                     continue
                 raise AssertionError('3080: 入口故障を見逃した')
             assert observed.get(0xDFFF) != 0xA5, f'{address:04X}: 故障を実走で見逃した'
-        print('PASS: 全9入口+1の配置故障と各入口の実走故障を拒否', flush=True)
+        print('PASS: 全固定入口+1の配置故障と各入口の機械語検査で故障を拒否', flush=True)
         keyboard_cases(work, rom, obj, code)
         ring_cases(work, rom, obj, code)
         screen_cases(work, rom, obj, code)
