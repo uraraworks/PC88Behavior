@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/l3_service'))
-from subrom_atn_selftest import CPU, sub
+from subrom_atn_selftest import CPU, Peer, sub
 
 
 class FDC:
@@ -79,8 +79,129 @@ def check_seek(rom):
             assert (cpu.r[7], cpu.f) == (0, 0x44)
 
 
+def check_multi(rom):
+    # 実媒体を開かず、各セクタの内容が異なる合成FDCを相手に実命令を走らせる。
+    for count, track, sector, dest in (
+            (16, 1, 1, 0x4000), (5, 2, 1, 0x4100), (5, 0x25, 3, 0x4321),
+            (1, 0, 16, 0x50FF), (2, 3, 15, 0x5201)):
+        for mode in ('CALL', 'JP'):
+            peer = FDC(count)
+            peer.pattern = bytes((i * 37 + (i >> 8) * 17 + track * 11 + sector) & 255
+                                 for i in range(count * 256))
+            cpu = CPU(rom, peer)
+            cpu.put_pair(0, count << 8)
+            cpu.put_pair(2, track << 8 | sector)
+            cpu.put_pair(4, dest)
+            cpu.r[7], cpu.f = 0xA5, 0xFF
+            cpu.mem[dest - 1:dest + count * 256 + 1] = bytes([0xCC]) * (count * 256 + 2)
+            # 論理トラック設定と旧要求に依存せず、毎回DからC/Hを生成する。
+            cpu.mem[sub.LOGICAL_TRACK_FLAGS] = 0
+            cpu.mem[sub.REQ_UNIT_HEAD] = 0xFF
+            if mode == 'CALL':
+                cpu.mem[0x7100:0x7103] = bytes((0xCD, 0xD5, 2))
+                cpu.run(0x7100, 0x7103)
+            else:
+                # 読み込んだ先頭へRETする、B123の初回JPを再現する。
+                cpu.push(dest)
+                cpu.mem[0x7100:0x7103] = bytes((0xC3, 0xD5, 2))
+                cpu.run(0x7100, dest)
+            assert (cpu.pair(0), cpu.pair(2), cpu.pair(4), cpu.sp) == (
+                count << 8, track << 8 | sector, dest, 0x7FFE)
+            assert (cpu.r[7], cpu.f) == (0, 0x54)
+            assert bytes(cpu.mem[dest:dest + count * 256]) == peer.pattern
+            assert cpu.mem[dest - 1] == cpu.mem[dest + count * 256] == 0xCC
+            assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
+                                     [0x46, (track & 1) * 4, track >> 1,
+                                      track & 1, sector, 1, 16, 14, 255]]
+            # MSRポーリングを除く全I/Oを、コマンド→データ→TC→結果まで照合。
+            expected = [(0xD3, 0xF8, 7)]
+            for command, result in zip(peer.commands[:3],
+                                       ([], [0x20, track >> 1], [0x38])):
+                expected += [(0xD3, 0xFB, x) for x in command]
+                expected += [(0xDB, 0xFB, x) for x in result]
+            expected += [(0xD3, 0xF7, 8)]
+            expected += [(0xD3, 0xFB, x) for x in peer.commands[-1]]
+            expected += [(0xDB, 0xFB, x) for x in peer.pattern]
+            expected += [(0xDB, 0xF8, 0)]
+            expected += [(0xDB, 0xFB, x) for x in (0, 0, 0, track >> 1,
+                                                 track & 1, sector, 1)]
+            assert [event[1:] for event in cpu.events if event[2] != 0xFA] == expected
+            assert not peer.data and not peer.results
+
+
+def check_pair(rom):
+    for words, dest, delay in ((1, 0x40FF, 0), (0x400, 0x5000, 0),
+                                (0x400, 0x4001, 7)):
+        peer = Peer(delay=delay)
+        cpu = CPU(rom, peer)
+        pattern = bytes((i * 73 + (i >> 8) * 19) & 255 for i in range(words * 2))
+        cpu.mem[dest:dest + words * 2] = pattern
+        cpu.put_pair(0, 0x08A5)
+        cpu.put_pair(2, words)
+        cpu.put_pair(4, dest)
+        cpu.mem[0x7100:0x7103] = bytes((0xCD, 0x7B, 7))
+        for i in range(words):
+            cpu.r[7], cpu.f = 0xA5, 0xFF
+            cpu.run(0x7100, 0x7103)
+            assert len(peer.data) == (i + 1) * 2
+            assert (cpu.pair(4), cpu.pair(2), cpu.r[7], cpu.f, cpu.sp) == (
+                dest + (i + 1) * 2, words - i - 1, 2, 0x54, 0x7FFE)
+            assert cpu.pair(0) == 0x08A5
+        assert bytes(peer.data) == pattern
+        assert all(port in (0xFD, 0xFF) for port, _ in cpu.outputs)
+
+
+def check_read_retry(rom, labels):
+    # HL復元位置の圧縮を検証。再試行は同じ先頭を上書きし、9回で止まる。
+    class RetryFDC(FDC):
+        def __init__(self, failures):
+            super().__init__(2)
+            self.failures, self.reads = failures, 0
+
+        def write(self, port, value):
+            before = len(self.commands)
+            super().write(port, value)
+            if len(self.commands) > before and self.commands[-1][0] == 0x46:
+                self.reads += 1
+                self.results[0] = 0x40 if self.reads <= self.failures else 0
+                self.pattern = bytes((i * 37 + self.reads) & 255 for i in range(512))
+                self.data = deque(self.pattern)
+
+    for failures in (0, 1, 8, 9):
+        peer = RetryFDC(failures)
+        cpu = CPU(rom, peer)
+        dest = 0x4123
+        cpu.mem[dest - 1:dest + 513] = bytes([0xCC]) * 514
+        cpu.mem[sub.REQ_HDR + 4], cpu.mem[sub.REQ_HDR + 6] = 0, 1
+        cpu.put_pair(4, dest)
+        cpu.put_pair(2, ((dest >> 8) + 2) * 256 + 16)
+        cpu.push(0x7000)
+        cpu.run(labels['FDC_READ_SECTORS'], 0x7000, limit=1000000)
+        assert peer.reads == min(failures + 1, 9)
+        assert bytes(cpu.mem[dest:dest + 512]) == peer.pattern
+        assert cpu.mem[dest - 1] == cpu.mem[dest + 512] == 0xCC
+        assert cpu.pair(4) == dest and cpu.sp == 0x7FFE
+        if failures < 9:
+            assert cpu.r[7] == 0
+
+
 def main():
     rom, used = sub.build()
+    labels = sub._LAST_ASM.labels
+    check_multi(rom)
+    check_pair(rom)
+    check_read_retry(rom, labels)
+    # 座標変換・語数更新の故障をそれぞれ本検査が検出すること。
+    for site, opcode, check in ((labels['_read_decode_logical'] + 1, 0, check_multi),
+                                (labels['ENTRY_SEND_PAIR'] + 3, 0, check_pair)):
+        broken = bytearray(rom)
+        broken[site] = opcode
+        try:
+            check(broken)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError('B123入口の故障を検出できない')
     check_seek(rom)
     # 圧縮したF8閾値を1だけ壊す陽性対照。
     broken = bytearray(rom)
@@ -120,7 +241,7 @@ def main():
         assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
                                  [0x46, (track & 1) * 4, track >> 1,
                                   track & 1, 3, 1, 16, 14, 255]]
-    print(f'PASS: 既存固定入口・SEEK 1536条件・F8故障検出・048F合成読出し（{used}/2048B）')
+    print(f'PASS: 既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B）')
 
 
 if __name__ == '__main__':

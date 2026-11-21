@@ -2,7 +2,7 @@
 """
 make_subrom.py — L3 サービスルーチン（自作サブROM / DISK.ROM 相当）を組み立てる
 
-根拠は `docs/spec/l3-subrom.md` と `docs/spec/sub-rom-entry.md`（第5版）である。公式 ROM も
+根拠は `docs/spec/l3-subrom.md` と `docs/spec/sub-rom-entry.md`（第8版）である。公式 ROM も
 公式ディスクの内容も一度も参照していない。
 
   なぜ Python でバイト列を組むのか: `src/l1_ipl/make_ipl_rom.py`（M4）と
@@ -651,6 +651,7 @@ class Asm:
     def ld_b_a(self):     self.db(0x47)
     def ld_c_a(self):     self.db(0x4F)
     def ld_c_n(self, n):  self.db(0x0E, n)
+    def ld_d_c(self):     self.db(0x51)
     def ld_d_b(self):     self.db(0x50)
     def ld_e_b(self):     self.db(0x58)
     def cp_b(self):       self.db(0xB8)   # CP B（第68版: 1.37節の待受値照合）
@@ -811,6 +812,7 @@ _ASM_TEMPLATES = {
     "ld_b_a": lambda: "LD B,A",
     "ld_c_a": lambda: "LD C,A",
     "ld_c_n": lambda n: f"LD C,{hex8(n)}",
+    "ld_d_c": lambda: "LD D,C",
     "ld_d_b": lambda: "LD D,B",
     "ld_e_b": lambda: "LD E,B",
     "cp_b": lambda: "CP B",
@@ -2540,6 +2542,7 @@ def build_subrom(break_write_ack=False,
     a.ld_b_a()
     a.jr_z("_read_decode_plain")
     # 第223版: 容量のため、H・unit/headの格納を2つの場合で共有した（値は同じ）。
+    a.label("_read_decode_logical")
     a.and_a(0x01)                     # H = T & 1
     a.srl_b()                         # C = T >> 1
     a.jr("_read_decode_store")
@@ -2724,12 +2727,14 @@ def build_subrom(break_write_ack=False,
     # 256バイトごとに上位をDと比べるため、下位が0でない読み先も扱える。
     # 開始HLはスタック、D・EはFDC_BEGIN/OUT/INの保存規約で再試行をまたぐ。
     # 結果フェーズへ進むFDC_IN_7の先頭がTC。
+    # 第244版: 各試行の前後でHLを保存/復元し、開始時のPOP/PUSHを省く。
+    # 成功RET Zも合わせ3B短縮。再試行の格納先・回数は不変。
     a.label("FDC_READ_SECTORS")
-    a.push_hl()                         # 再試行でも同じ読み先からやり直す
     a.ld_a_d()
     a.ld_mem_a(READ_END_HI)             # 応答の送り終わり（_send_dispatch_buffer）
     a.ld_c(9)                           # 最大9回（未確定。上記コメント参照）
     a.label("_read_retry")
+    a.push_hl()                         # 各試行の前で保存し、結果直後に復元
     a.ld_a(0x46); a.rst(0x08)   # クリア後にREAD DATAを送出
     a.ld_a_mem(REQ_UNIT_HEAD); a.rst(0x20)  # unit/head（第42版）
     a.ld_a_mem(REQ_HDR + 4); a.rst(0x20)   # C = 直前SEEK対象(byte4)
@@ -2745,8 +2750,6 @@ def build_subrom(break_write_ack=False,
     # 呼び出しの前後で保持される（FDC_IN は DE を退避し、BC/HL に触れない）。
     # FDCが途中で結果フェーズへ進むとFDC_INがFDC_ABORTを立て、以降は
     # ポートに触れずに戻る。Bで256件を数え、Dに達したセクタ末尾で終わる。
-    a.pop_hl()
-    a.push_hl()
     a.label("_read_loop")
     a.call("FDC_READ_256")              # 第233版容量圧縮: バルクと256件の入力を共有
     a.ld_a_h()
@@ -2754,6 +2757,7 @@ def build_subrom(break_write_ack=False,
     a.jr_nz("_read_loop")
 
     a.call("FDC_IN_7")
+    a.pop_hl()                         # 成功・失敗とも元の読み先へ
     # 第69版で意味づけを訂正: 公式subは256+7=263バイト(データ+結果)を
     # 読み終えた後にOUT $F8,0x07（モータ制御）->OUT $F7,0x08->
     # IN $F8（TC）の三つ組みを発行する。
@@ -2774,12 +2778,11 @@ def build_subrom(break_write_ack=False,
     a.jr_nz("_read_fail")
     a.ld_a_mem(FDC_ABORT)
     a.or_a()
-    a.jr_z("_read_sector_done")         # FDC_ABORT=0かつIC=00: 成功。ここで止める
+    a.ret_z()                         # HL復元済み。成功なら直ちに戻る（1B短縮）
     a.label("_read_fail")
     a.dec_c()                           # 再試行カウンタ
     a.jr_nz("_read_retry")              # 9件に達するまで再試行
     a.label("_read_sector_done")
-    a.pop_hl()
     a.ret()                           # 0x02/048F/0x0Eは結果の直後に戻る
 
     # 交換#14専用の複数セクタREAD。公開FDCパラメータは上のBULK_*から取り、
@@ -3913,7 +3916,30 @@ def build_subrom(break_write_ack=False,
 
 
 def emit_result_entries(a):
-    """sub-rom-entry 第6版。割込み許可・モードには触れない。"""
+    """sub-rom-entry 第8版。0263/06A6は従来どおりIFF/IMを変更しない。"""
+    # B123: 02D5..02DAの6Bに退避と本体へのJPを直置きする。
+    # 07D6のF8/SEEK/SENSE、要求02の座標変換とREADを共有する。
+    # HLは全calleeが保存する。読み数をCへ退避してからBをシリンダに使う。
+    a.label("ENTRY_READ_MULTI")
+    a.push_de(); a.push_bc(); a.ld_a_e()
+    a.jp("_entry_read_multi_body")
+    a.label("_entry_read_multi_body")
+    a.ld_mem_a(REQ_HDR + 6)
+    a.call("ENTRY_SEEK"); a.call("F7_PULSE")
+    a.ld_a_b(); a.add_a_h(); a.ld_c_a()
+    a.ld_a_d(); a.ld_b_a()
+    a.call("_read_decode_logical")
+    a.ld_d_c(); a.ld_e(16)
+    a.call("FDC_READ_SECTORS")
+    a.xor_a(); a.and_reg_a()         # A=00、F=54
+    a.jp("_fdc_wait_return")          # 共通のPOP BC / POP DE / RET（HLは読み本体が保存）
+
+    # SEND_BUFFER_PAIRはDEを保存するため、公開入口だけ語数を1減らす。
+    # 077Bへ7Bを直置きし、JP中継の3Bを省く。完送時のANDでF=54。
+    a.label("ENTRY_SEND_PAIR")
+    a.call("SEND_BUFFER_PAIR")
+    a.dec_de(); a.ld_a(2); a.ret()
+
     a.label("ENTRY_FDC_RESULT")
     a.push_bc()
     a.push_hl()
@@ -3961,6 +3987,7 @@ PINNED_ENTRIES = {
     0x0020: "FDC_OUT", 0x0028: "FDC_IN", 0x0030: "STATE_ACCESS",
     0x0038: "IRQ_HANDLER", 0x00C1: "SUB_REQUEST_RETURN",
     0x00ED: "ENTRY_REQUEST", 0x0263: "ENTRY_FDC_RESULT", 0x029A: "INLINE_FDC_READ", 0x02A4: None, 0x02A7: "FDC_OUT",
+    0x02D5: "ENTRY_READ_MULTI", 0x077B: "ENTRY_SEND_PAIR",
     0x02B4: "ENTRY_CALCULATE", 0x035B: "ENTRY_F7",
     0x048F: "ENTRY_READ", 0x06A6: "ENTRY_RECV_FOUR", 0x07D6: "ENTRY_SEEK",
 }
@@ -3990,7 +4017,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     measurement_gate = (any(name.startswith("M6IB_B") and name.endswith("_GATE")
                             for name in a.labels)
                         or "M6IE_ROUND0_INTERVENTION" in a.labels)
-    protected_ranges = [("SEND_BOOT_SINGLE_TRACKED", "BOOT_HANDSHAKE"),
+    # 02D5直置き部分は6B固定。JPをJRにすると隣の02DBデータと隙間が衝突する。
+    protected_ranges = [("ENTRY_READ_MULTI", "_entry_read_multi_body"),
+                        ("SEND_BOOT_SINGLE_TRACKED", "BOOT_HANDSHAKE"),
                         ("RECV_BYTE", "SEND_BYTE"),
                         ("_exchange14_bulk_check", None)]
     if not measurement_gate:
@@ -4066,7 +4095,8 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     records = folded
     # 待ち・定常受信には入口回避JRも挟まない。区間を一塊として配置する。
     atomic_sizes = {pc: 7 for name, pc in a.labels.items() if name.startswith("WAIT_FE_")}
-    for start, end in (("RECV_BYTE", "RECV_FIRST_ARMED"),
+    for start, end in (("STATE_ACCESS", "FDC_OUT"),
+                       ("RECV_BYTE", "RECV_FIRST_ARMED"),
                        ("RECV_FIRST_ARMED", "SEND_BYTE"),
                        ("SEND_BOOT_SINGLE_TRACKED", "BOOT_HANDSHAKE"),
                        ("_general_load_check", "_general_transfer_end")):
@@ -4106,7 +4136,12 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # 受信の命令列は動かさず、命令や内部ラベルの再配置規則も通常と同じ。
     movable = []
     # 第238版: 独立した送信・256バイト読取りも固定入口前の空白へ収める。
-    for start, end in (("FDC_READ_256", "_observed_request_table"
+    # 第244版: 表・複数READ本体・FDC待ち・バルク開始の独立片を空白へ置く。
+    for start, end in (("_window_run_lengths", "_general_load_run"),
+                       ("_entry_read_multi_body", "ENTRY_SEND_PAIR"),
+                       ("FDC_WAIT", "FDC_SENSE_INT"),
+                       ("BULK_SEND_BEGIN", "BULK_SEND_CONST"),
+                       ("FDC_READ_256", "_observed_request_table"
                        if "_observed_request_table" in a.labels else "MAIN_LOOP"),
                        ("SEND_BUFFER_PAIR", "ENTRY_READ"),
                        ("FDC_BEGIN", "FDC_IN_7"),
@@ -4144,7 +4179,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # 送受信・状態・FDCのRST中継は残す。割込み本体だけは0038へ直置きする。
     # 通常送出の時刻はsubrom_atn_selftestの全I/O照合で固定する。
     inline_groups = {}
-    for start, end in (("ENTRY_FDC_RESULT", "ENTRY_RECV_FOUR"),
+    for start, end in (("ENTRY_READ_MULTI", "_entry_read_multi_body"),
+                       ("ENTRY_SEND_PAIR", "ENTRY_FDC_RESULT"),
+                       ("ENTRY_FDC_RESULT", "ENTRY_RECV_FOUR"),
                        ("ENTRY_F7", "ENTRY_REQUEST"),
                        ("ENTRY_REQUEST", "ENTRY_REQUEST_RETURN"),
                        ("ENTRY_READ", "_read_request_decode"),
