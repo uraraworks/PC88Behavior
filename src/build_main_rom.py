@@ -2780,15 +2780,15 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
         run_path.write_text(run_text, encoding="utf-8")
 
     if enable_l4_selftest:
-        # 表と照合器はN側へ置く。15Bの呼出し口はIM2表の整列用埋め草を
-        # 同じ長さで置き換え、ROM_VERSION前のN中継格納域を圧迫しない。
-        marker = "    db 0x00\n" * 15 + "VEC_TABLE:\n"
+        # 表と照合器はN側。呼出し口はポート処理後の整列用DSに置き、
+        # DSが残りを埋めるため本番の配置とIM2表の位置は変わらない。
+        marker = "    DS 0x200-$\nVEC_TABLE:\n"
         if ipl_text.count(marker) != 1:
             raise SystemExit("L4自己検査呼出し口の整列用埋め草が不足")
         includes = ('L4_SELFTEST_INIT:\n    CALL N_DETECT\n'
                     '    LD A,(MM_N_ROM_PRESENT)\n    CP 1\n    RET NZ\n'
                     f'    LD HL,0x{L4_SELFTEST_N_ADDR:04X}\n    JP N_ROM_CALL\n')
-        ipl_text = ipl_text.replace(marker, includes + "VEC_TABLE:\n")
+        ipl_text = ipl_text.replace(marker, includes + marker)
 
     combined = (
         f"; EXTRA_LINES: --extra-lines で指定された値（スクロール試験用の埋め草行数）\n"
@@ -3270,8 +3270,8 @@ def assemble(text: str, work: pathlib.Path) -> "tuple[bytes, z80text.Assembler]"
     rom = bytearray([FILL] * N88_SIZE)
     rom[:len(code)] = code
     if "L4_SELFTEST_INIT" in asm.labels:
-        if asm.labels["VEC_TABLE"] - asm.labels["L4_SELFTEST_INIT"] != 15:
-            raise SystemExit("L4自己検査呼出し口がIM2表の整列用15Bからはみ出した")
+        if asm.labels["L4_SELFTEST_INIT"] + 15 > asm.labels["VEC_TABLE"]:
+            raise SystemExit("L4自己検査呼出し口がIM2表の整列用領域からはみ出した")
     # 明示的な予約用DSだけを許可する。0x00の命令・表も見逃さない。
     for addr, chunk, _line, raw in asm.listing:
         if addr <= ROM_VERSION_RESERVED_ADDR < addr + len(chunk):

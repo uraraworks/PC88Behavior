@@ -863,8 +863,10 @@ def numeric_regression(rom, work, obj):
     assert all(values.get(0xE000+i) == 1 for i in range(3))
     print('PASS: 配置後の配布ROMで倍精度入出力・四則演算', flush=True)
     assert values.get(0xE003) == values.get(0xE004) == 1
-    outputs = [(p, v) for kind, p, v, pc in read_io(work/'io.log')
-               if kind == 'OUT' and obj.labels['SCREEN_MODE_APPLY'] <= pc < obj.labels['ENTRY_7071']]
+    # 31番ポートのOUTは控えを保存するRST先に移設された。画面設定側の
+    # PC範囲だけではそのOUTを除外してしまうため、ログの全OUTから厳密な
+    # 連続列を探す。RAMへの控え書込みはI/Oログには含まれない。
+    outputs = [(p, v) for kind, p, v, pc in read_io(work/'io.log') if kind == 'OUT']
     for color in (False, True):
         for cols in (40, 80):
             for rows in (20, 25):

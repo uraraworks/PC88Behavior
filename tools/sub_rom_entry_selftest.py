@@ -25,11 +25,12 @@ public = {0x10: 'RECV_BYTE', 0x18: 'SEND_BYTE', 0x20: 'FDC_OUT',
 def check_layout(image, expected=rom, layout=a):
     assert image[0x2db:0x2dd] == bytes((0xd6, 0x07))
     for addr, target in public.items():
-        if layout.labels[target] == addr:
-            assert image[addr:addr+3] == expected[addr:addr+3], f'{addr:04X}: 直接入口不一致'
-        else:
-            assert image[addr] == 0xc3, f'{addr:04X}: JP入口なし'
-            assert int.from_bytes(image[addr+1:addr+3], 'little') == layout.labels[target]
+        # 入口は直置きにもなり得るためJPの形を要求しない。生成時の
+        # 固定入口と命令列を照合し、戻り規約は後続の実行・故障注入で検査する。
+        assert layout.labels[f'PIN_{addr:04X}'] == addr
+        assert image[addr:addr+3] == expected[addr:addr+3], f'{addr:04X}: 入口不一致'
+        # 入口から対象への接続は生成器側の固定入口検査で保証する。
+        assert sub.PINNED_ENTRIES[addr] == target
         assert layout.labels[target] < 0x800
     assert image[0x2a4:0x2a7] == bytes((0x32, 0x0c, 0x7f))
     for addr in (0x10, 0x18, 0x20):
