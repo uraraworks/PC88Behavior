@@ -41,7 +41,7 @@ REGIONS = (
     Region('POLY', 0xE99C, 9, '一時', '超越関数多項式', 'normal'),
     Region('RND', 0xEFB2, 8, '保持', '乱数状態（CLEARでは保持）', 'normal'),
     Region('WIDTH_A', 0xEFBA, 2, '保持', 'WIDTH: 桁数(40/80)・窓の下端の行（ファンクションキー表示ありで窓なしなら行数-2。CONSOLEの窓の実効下端）', 'normal'),
-    Region('LIST', 0xECB2, 208, '一時', 'LIST・行変換', 'normal'),
+    Region('LIST', 0x8100, 208, '一時', 'LIST・行変換', 'normal'),
     Region('STRING_USED', 0xF220, 12, '保持', '長文字列最大96ページの使用ビット', 'normal'),
     Region('STRING_TMP', 0xE9A5, 255, '一時', '文字列結果', 'normal'),
     Region('STRING_ARG', 0xEAA4, 255, '一時', '文字列第1引数退避', 'normal'),
@@ -49,7 +49,7 @@ REGIONS = (
     Region('STRING_WORK', 0xECA2, 16, '一時', '文字列操作・RESUME一時カウンタ', 'normal'),
     Region('SEQ_FORMAT_BACKUP', 0xEAA4, 512, '一時', 'ファイル出力中の単位境界でUSING作業512Bを退避。式評価終了後だけ文字列引数/連結一時域を使う。STRING_WORK先頭2Bは別途保存復元', 'normal'),
     Region('STMT_START', 0xFFEB, 2, '保持（毎文更新）', 'RESUME NEXT文頭', 'normal'),
-    Region('STRCMP', 0xECB2, 256, '一時', '文字列比較左辺退避（棚卸し追補）', 'normal'),
+    Region('STRCMP', 0x8100, 256, '一時', '文字列比較左辺退避（棚卸し追補）', 'normal'),
     Region('RUN', 0xEFBC, 90, '保持/一時', '実行状態（offset 1–5は保持、82–83はスタック計算一時、他一時）', 'normal'),
     Region('VAR_FREE', 0xF016, 2, '一時', '空き変数レコードポインタ', 'normal'),
     Region('RUN_EXTRA_HEAD', 0xF018, 8, '一時', 'キーワード・比較・DATA希望型', 'normal'),
@@ -110,7 +110,9 @@ REGIONS = (
     Region('PAINT_BITMAP_LOW', 0x8000, 1024, '一時', 'PAINT訪問ビット先頭。利用者領域8400の手前（1024B）', 'normal'),
     Region('N_RELAY', 0xFF9D, 31, '保持', 'N ROM呼び出しの固定中継', 'normal'),
     Region('N_PROBE_RELAY', 0xFFDC, 15, '保持', 'N ROM有無の固定検査中継', 'normal'),
-    Region('PAINT_BITMAP_TEMP', 0xE600, 2048, '一時', 'PAINT訪問ビット。引数評価完了後のみ使い、式評価・文字列・LINEの一時域を再利用', 'normal'),
+    Region('PAINT_BITMAP_TEMP', 0xE600, 1792, '一時', 'PAINT訪問ビット。引数評価完了後のみ使い、式評価・文字列・LINEの一時域を再利用', 'normal'),
+    Region('PAINT_BITMAP_TAIL', 0xED40, 256, '一時', 'PAINT訪問ビット末尾。ED36フック予約を避ける', 'normal'),
+    Region('SCREEN_HOOK', 0xED36, 10, '保持', 'B122: 画面初期化フック。リセット時だけ先頭にRET', 'normal'),
     Region('PAINT_WORK', 0xEE4E, 74, '一時', 'PAINT文の作業（境界色・塗り色の埋め値、タイルの長さと行数、開始点・区間・行頭、訪問ビットと反復走査の位置。l4-graphics.md 第11節）', 'normal'),
     Region('PAINT_TILE', 0xEEB2, 256, '一時', 'PAINT文のタイル文字列の写し（最大255文字。バックグラウンドの文字列の評価で作業の文字列が上書きされるため）', 'normal'),
     Region('MEASURE_REGS', 0x8028, 38, '一時', 'M6IAレジスタ・バンク写し（通常ビルドでは使わない）', 'measure'),
@@ -153,9 +155,14 @@ OVERLAPS = {
 for _name in ('STRING_ARG', 'STRING_ACC', 'STRING_WORK'):
     OVERLAPS[frozenset(('SEQ_FORMAT_BACKUP', _name))] = '式評価後のファイル出力中だけ利用し、USINGの作業を単位境界の媒体処理から保護する。STRING_WORKの2Bは保存復元する。'
 
-for _region in REGIONS:
-    if _region.name != 'PAINT_BITMAP_TEMP' and _region.profile == 'normal' and _region.base < 0xEE00 and _region.base + _region.size > 0xE600:
-        OVERLAPS[frozenset(('PAINT_BITMAP_TEMP', _region.name))] = 'PAINT本体の訪問ビットは引数評価完了後だけ使い、式評価・文字列・LINE・ディスク文の作業とは排他的。'
+for _bitmap in ('PAINT_BITMAP_LOW', 'PAINT_BITMAP_TEMP', 'PAINT_BITMAP_TAIL'):
+    _area = next(r for r in REGIONS if r.name == _bitmap)
+    for _region in REGIONS:
+        if (_region.name != _bitmap and _region.name != 'SCREEN_HOOK'
+                and _region.profile == 'normal'
+                and _region.base < _area.base + _area.size
+                and _region.base + _region.size > _area.base):
+            OVERLAPS[frozenset((_bitmap, _region.name))] = 'PAINT訪問ビットは引数評価後のみ使用し、式評価・LIST・文字列・LINE・CIRCLE・ディスク文と排他的。'
 
 for _region in REGIONS:
     if _region.name != 'ARRAY_WORK' and _region.profile == 'normal' and _region.base < 0xE6C2 and _region.base + _region.size > 0xE662:
@@ -995,6 +1002,8 @@ FIELDS = {
     'MM_CI_V': ('CIRCLE_WORK', 30),
     'MM_CI_BUF': ('CIRCLE_WORK', 38),
     'MM_PA_BITMAP_LOW': ('PAINT_BITMAP_LOW', 0),
+    'MM_PA_BITMAP_TAIL': ('PAINT_BITMAP_TAIL', 0),
+    'MM_GAME_WA_ED36': ('SCREEN_HOOK', 0),
     'MM_PA_BITMAP_TEMP': ('PAINT_BITMAP_TEMP', 0),
     'MM_PA_BC': ('PAINT_WORK', 0),
     'MM_PA_PF': ('PAINT_WORK', 3),
@@ -1108,7 +1117,6 @@ CONSTANTS = {
     'MM_GAME_WA_E6CF': 0xE6CF,
     'MM_GAME_WA_E6D0': 0xE6D0,  # 今回のキー行列12バイト
     'MM_GAME_WA_E6DC': 0xE6DC,  # 前回のキー行列12バイト
-    'MM_GAME_WA_ED36': 0xED36,  # 7071から実行するフック
     'MM_GAME_WA_EF86': 0xEF86,  # カーソル行・桁
     'MM_GAME_WA_EFF9': 0xEFF9,
     'MM_GAME_WA_E6CB': 0xE6CB,  # 輪バッファ制御ブロックのポインタ下位
@@ -1133,6 +1141,7 @@ CONSTANTS = {
     'MM_N_PROBE': 0xFFDC,
     'MM_N_RELAY_SOURCE': 0x7980,
     "MM_PA_VIDEO_SECOND": 0xC400,
+    "MM_PA_VIDEO_TAIL": 0xCB00,
     "MM_PA_VIDEO_HEAP": 0xCC00,
     "MM_AR_CAPACITY_BASE": 34587,  # 配列容量: X-(34586+n)。上端ポインタはX+1。
     "MM_USER_START": 0x8400,

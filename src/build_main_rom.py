@@ -291,6 +291,7 @@ STEADY_WAIT_MARK = "STEADY_WAIT:\n"
 #   キー入力・行編集を動かさないようにする（自作の判断。割り込み自体は止めない）。
 BOOT_SECTOR_TEXT = """\
 ; ---- 起動用セクタの受け渡し（docs/spec/l3-boot-sector.md 第2版）----
+BOOT_SECTOR_START:
     IN A,(040h)
     BIT 3,A
     JR NZ,BOOT_SECTOR_BASIC     ; bit3=1: 起動を試みない。FC〜FFに触れずBASICへ（第1.4.1節）
@@ -3522,6 +3523,8 @@ def main():
                     help="m6i-e E2: B5と同じmainでsubへIN $FEとNOP 4個を挿入する")
     ap.add_argument("--inject-m6ie-nops-only", action="store_true",
                     help="m6i-e E3: B5と同じmainでsubへNOP 6個を挿入する")
+    ap.add_argument("--main-only", action="store_true",
+                    help="main/N/拡張ROMのみ生成（sub生成器・外部フォントを読まない）")
     ap.add_argument("--work-dir", type=pathlib.Path, default=None,
                      help="中間.asmファイルの置き場（既定は一時ディレクトリ、後始末しない）")
     ap.add_argument("--unscii-hex", type=pathlib.Path,
@@ -3709,11 +3712,12 @@ def main():
             args.labels_out.write_text(json.dumps({
                 "n88_sha256": hashlib.sha256(rom).hexdigest(),
                 "labels": dict(asm.labels)}, ensure_ascii=False), encoding="utf-8")
-        build_disk_rom(args.outdir, m6ib_arm=m6ib_arm,
-                       inject_m6ie_single_read=args.inject_m6ie_single_read,
-                       inject_m6ie_nops_only=args.inject_m6ie_nops_only,
-                       dry_run_sub_entry_delay=args.dry_run_sub_entry_delay)
-        build_font_rom(args.outdir, args.unscii_hex, args.misaki_bdf)
+        if not args.main_only:
+            build_disk_rom(args.outdir, m6ib_arm=m6ib_arm,
+                           inject_m6ie_single_read=args.inject_m6ie_single_read,
+                           inject_m6ie_nops_only=args.inject_m6ie_nops_only,
+                           dry_run_sub_entry_delay=args.dry_run_sub_entry_delay)
+            build_font_rom(args.outdir, args.unscii_hex, args.misaki_bdf)
         mbf_add_addr = asm.labels.get("MBF_ADD")
         if args.inject_ext_bank_mbf_addr_fault and mbf_add_addr is not None:
             # 故障注入(自己検査の陰性対照専用): わざとMBF_SUBの番地を渡し、
@@ -3759,7 +3763,8 @@ def main():
 
         used = len(combined.splitlines())
         n_description = f" / N88N.ROM {N88_SIZE} bytes" if include_n_rom else ""
-        print(f"生成した: {args.outdir} (N88.ROM {N88_SIZE} bytes{n_description} / DISK.ROM / FONT.ROM / "
+        print(f"生成した: {args.outdir} (N88.ROM {N88_SIZE} bytes{n_description} / "
+              f"{'' if args.main_only else 'DISK.ROM / FONT.ROM / '}"
               f"N88_0.ROM〜N88_3.ROM 各0x2000 bytes)")
         if include_n_rom:
             print(f"  N88N.ROM 使用={n_used} bytes 空き={N88_SIZE - n_used} bytes")

@@ -198,8 +198,7 @@ def screen_disk(work, values, entry=0x7071):
     ORG 0xC100
     DI
     LD SP,0xE500
-    LD A,0xC9
-    LD (0xED36),A
+    ; ED36のRETはmain共通初期化が用意したものを使う。
     LD HL,MM_TEXT_BASE
     LD DE,MM_TEXT_BASE+1
     LD BC,2999
@@ -356,7 +355,7 @@ def screen_cases(work, rom, obj, code):
         tag = f'screen-{i}'
         observed = execute(work, rom, screen_disk(work, values), tag, screen=True)
         check_screen(work, tag, observed, values, obj)
-    hook_call = obj.labels['ENTRY_7071_RETURN'] - 3
+    hook_call = obj.labels['ENTRY_7071_HOOK_RETURN'] - 3
     assert code[hook_call:hook_call+3] == b'\xCD\x36\xED', 'ED36はRAM番地へのCALLが必要'
     assert code[obj.labels['ENTRY_6F6B_EI']] == 0xFB, '途中のEIが必要'
     faults = {
@@ -1015,4 +1014,9 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if '--offline' in sys.argv:
+        sys.argv.remove('--offline')
+        from main_rom_offline_selftest import main as offline_main
+        offline_main()
+    else:
+        main()

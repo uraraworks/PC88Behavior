@@ -102,6 +102,9 @@ def check_map(regions=memmap.REGIONS):
             # ROM直後から利用者本文8400の直前まで。移設・拡張は許さない。
             if (r.base, r.size) != (0x8000, 1024):
                 errors.append("PAINT固定訪問ビットが8000–83FF外")
+        elif r.name in {'LIST', 'STRCMP'}:
+            if r.base != 0x8100 or r.size > 256:
+                errors.append(f"LIST/文字列比較の予約範囲外: {r.name}")
         elif r.profile != 'normal' and 0x8000 <= r.base and r.base + r.size <= 0x8400:
             pass  # PAINTと排他的な試験用域
         elif not ((0xE600 <= r.base and r.base + r.size <= 0xF3C8) or
@@ -123,6 +126,8 @@ def check_map(regions=memmap.REGIONS):
         if max(a.base, b.base) < min(a.base + a.size, b.base + b.size):
             pair = frozenset((a.name, b.name))
             actual.add(pair)
+            if 'SCREEN_HOOK' in pair:
+                errors.append(f"ED36フック予約との衝突: {a.name}/{b.name}")
             if {'N_RELAY', 'N_PROBE_RELAY'} & pair:
                 errors.append(f"N ROM中継は他の領域と重ねられない: {a.name}/{b.name}")
             if not memmap.OVERLAPS.get(pair):

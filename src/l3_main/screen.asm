@@ -64,6 +64,9 @@ VAR_ROWBASE EQU MM_VAR_ROWBASE   ; 現在行のVRAM先頭番地（2バイト）
 ; SCREEN_MAIN — 画面初期化 → 自作バナー → (試験用の埋め草) → Ok
 ; ---------------------------------------------------------------------
 SCREEN_MAIN:
+    ; B122: BASIC/ディスク共通のリセット初期化。通常の画面消去では書かない。
+    LD A,0C9h
+    LD (MM_GAME_WA_ED36),A
     CALL SQ_INIT
     ; l1-ipl.md 付録A: 起動時の最後の30h出力を写す。OUTは増やさない。
     LD A,0x23

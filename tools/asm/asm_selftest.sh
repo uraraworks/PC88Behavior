@@ -21,6 +21,12 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
 
+# main専用: sub生成器・git履歴を読まず、IPLの再組立てと命令単体を検査する。
+if [[ "${1:-}" == --main-only ]]; then
+    python3 tools/asm/asm_main_only_selftest.py || exit 1
+    exec python3 tools/asm/z80text_selftest.py
+fi
+
 fail=0
 ok()  { printf '  \033[32mOK\033[0m   %s\n' "$1"; }
 ng()  { printf '  \033[31mNG\033[0m   %s\n' "$1"; fail=$((fail+1)); }

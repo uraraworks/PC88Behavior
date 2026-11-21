@@ -1,26 +1,33 @@
-; main-rom-entry.md 第10版 1.6・1.7。
+; main-rom-entry.md 第18版 1.6・1.7。
 ENTRY_7071_DE_RETURN_VALUE EQU 0FF80h
 ENTRY_7071_HL_RETURN_VALUE EQU 0E616h
 ENTRY_6F6B_WAIT_N EQU 14484   ; 26*14484+101 = 376685T 追加(待ち中の割り込みで実測+4635Tだったので178回減らした)
-ENTRY_7071_WAIT_N EQU 14468   ; 26*14468+74 = 376242T 追加
+ENTRY_7071_WAIT_N EQU 14445   ; B122: 23回=598T短縮、JP+NOP 3個=22Tで正味576T短縮
 ENTRY_7071:
     ; main-rom-entry.md 1.8節: 公式の最頻値 378058T に合わせる待ち。
-    ; 自作の待ち前は 1823T(G5 無入力、境界時系列で計時)。追加は 26n+74T。
+    ; B122以前は1823Tに26n+74Tを追加。RETフックの増分576Tを待ちから相殺。
     PUSH AF
     PUSH BC
     LD BC,ENTRY_7071_WAIT_N
     CALL ENTRY_WAIT_BC
     POP BC
     POP AF
+    JP ENTRY_7071_WAIT_END
+ENTRY_7071_WAIT_END:
+    NOP
+    NOP
+    NOP
     PUSH AF
-    CALL MM_GAME_WA_ED36
+    DEC HL
+    PUSH HL
 ENTRY_7071_RETURN:
     LD HL,MM_GAME_WA_E60D
-    CALL ENTRY_7071_RESTORE
-    CALL ENTRY_7071_RESTORE
-    CALL ENTRY_7071_RESTORE
-    CALL ENTRY_7071_RESTORE
+    CALL ENTRY_7071_HOOK
+    CALL ENTRY_7071_HOOK
+    CALL ENTRY_7071_HOOK
+    CALL ENTRY_7071_HOOK
     INC HL
+    POP HL
     POP AF
     ; 共通処理へ渡す戻り値をスタックに用意する。
     LD H,A
@@ -100,6 +107,24 @@ ENTRY_6F6B_EI:
     POP AF
 ENTRY_7071_RET:
     RET
+; 入口HL-1は呼び元のスタックに保存。各回のフックがレジスタを変更しても
+; 次回の入口値と画面作業HLを保つ。CALL ED36の戻り先は4回とも同じ。
+ENTRY_7071_HOOK:
+    PUSH HL
+    LD HL,4
+    ADD HL,SP
+    LD A,(HL)
+    INC HL
+    LD H,(HL)
+    LD L,A
+    LD BC,(0FFh<<8)|091h
+    PUSH BC
+    POP AF
+    LD BC,2
+    LD DE,0
+    CALL MM_GAME_WA_ED36
+ENTRY_7071_HOOK_RETURN:
+    POP HL
 ENTRY_7071_RESTORE:
     IN A,(0x71)
     OUT (0x71),A

@@ -3,5 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 for name in ${!PC88_REF_@}; do unset "$name"; done
-make -s -C tools/harness/frontend
-python3 tools/main_rom_entry_selftest.py
+if [[ "${1:-}" != --offline ]]; then
+  make -s -C tools/harness/frontend
+fi
+python3 tools/main_rom_entry_selftest.py "$@"

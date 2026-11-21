@@ -145,6 +145,16 @@ pt_scan_max:
 
 
 PAINT_LOCAL_HELPERS_END:
+    ; B122: 既存の14B空きへ10Bの比較処理を移し、分割マップの増分を収める。
+    ORG 0x6689
+pt_islast:                      ; HL が PA_E と等しければ Z
+    LD A,(PA_E)
+    CP L
+    RET NZ
+    LD A,(PA_E+1)
+    CP H
+    RET
+
     ORG 0x7C8C
 PAINT_CORE_ENTRY:
 pt_core:
@@ -169,7 +179,10 @@ pt_space:
     LD BC,1024
     CALL pt_zero
     LD HL,MM_PA_BITMAP_TEMP
-    LD BC,2048
+    LD BC,MM_PAINT_BITMAP_TEMP_SIZE
+    CALL pt_zero
+    LD HL,MM_PA_BITMAP_TAIL
+    LD BC,MM_PAINT_BITMAP_TAIL_SIZE
     CALL pt_zero
     LD BC,(PA_BITMAP_HEAP)
     LD A,B
@@ -256,7 +269,6 @@ pt_below:
     LD A,B
     AND C
     POP HL
-    OR A
     JR Z,pt_advance
     LD C,A
     CALL pt_getm
@@ -320,14 +332,6 @@ pt_exit:
     RET
 
 ; ---- 画面の番地
-pt_islast:                      ; HL が PA_E と等しければ Z
-    LD A,(PA_E)
-    CP L
-    RET NZ
-    LD A,(PA_E+1)
-    CP H
-    RET
-
 ; ---- VRAM のバイトの読み書き（窓の中はスタックにもRAMにも触れない）
 pt_rd3:                         ; HL=番地 → B,C,D=プレーン0,1,2（白黒: アクティブページを3つに）
     DI
@@ -430,12 +434,10 @@ pt_getm:                        ; 境界でも訪問済みでもないビット�
 pt_setrow:
     LD C,A
     LD A,(PA_NR)
+    LD B,A
     OR A
     LD A,C
-    RET Z                       ; 非タイル
-    LD A,(PA_NR)
-    LD B,A
-    LD A,C
+    RET Z                       ; 非タイル（B=行数を再読しない）
 pt_sr1:
     SUB B
     JR NC,pt_sr1
@@ -608,13 +610,16 @@ pt_pm:
 pt_map:                         ; 実VRAM番地→矩形内の仮想番地→訪問ビット
     LD DE,(PA_OFF)
     ADD HL,DE
-pt_mapv:                        ; 仮想C000〜FE7F→固定域2つと空きヒープ
+pt_mapv:                        ; 仮想C000〜FE7F→固定域3つと空きヒープ
     LD A,H
     CP 0C4h
     LD DE,MM_PA_BITMAP_LOW-MM_GVRAM_BASE
     JR C,pt_mapped
-    CP 0CCh
+    CP MM_PA_VIDEO_TAIL>>8
     LD DE,MM_PA_BITMAP_TEMP-MM_PA_VIDEO_SECOND
+    JR C,pt_mapped
+    CP 0CCh
+    LD E,(MM_PA_BITMAP_TAIL-MM_PA_VIDEO_TAIL)&255
     JR C,pt_mapped
     LD DE,(PA_MAP)
 pt_mapped:
