@@ -124,7 +124,8 @@ def data(name, values):
 def run(entry, *, mode='CALL', fault=False, disk2=False, value=0x35, flags=1,
         expected_return=True, sweep=False, received=(0x81, 0x42, 0xe3, 0x24),
         iff=False, im=0, d=0x23, c=None, sector=1, mutation=None, bulk=False,
-        head=0, channel='entry', queries=1, read_sector=5, read_source='entry', poll=False):
+        head=0, channel='entry', queries=1, read_sector=5, read_source='entry', poll=False,
+        sectors=1):
     c = (0 if entry == 0x7d6 else 0x34) if c is None else c
     name = f'{entry:04x}_{mode}_{fault}_{disk2}_{value}_{flags}_{sweep}_{len(received)}_{iff}_{im}_{d}_{c}_{sector}_{mutation}_{bulk}_{head}_{channel}_{queries}_{read_sector}_{read_source}_{poll}'
     case = work / name
@@ -190,6 +191,13 @@ FILL_RESPONSE:
     if entry == 0x7d6:
         # SEEKが参照する装置バイトを現行の要求ヘッダに置く。
         prepare += f'    LD A,1\n    LD ({sub.REQ_HDR + 2}),A\n'
+    if entry == 0x77b:
+        prepare += '    LD HL,04000h\n    LD (HL),081h\n    INC HL\n    LD (HL),042h\n'
+    if mutation == 'seek_register':
+        assert rom[0x7d6:0x7d9] == bytes((0x79, 0xfe, 4))
+        # 上書きするLD A,C / CP 4をRAMで実行し、本体の続きへ移る。
+        code = (0xcd, 0x05, 0x7b, 0x24, 0xc9, 0x79, 0xfe, 4, 0xc3, 0xd9, 0x07)
+        prepare += ''.join(f'    LD A,{v}\n    LD ({0x7b00+i}),A\n' for i, v in enumerate(code))
     probe = '    ORG 07800h\n' + prepare + '''
     LD A,0A5h
     LD (07F0Bh),A
@@ -233,7 +241,30 @@ SEND_REPORT:
     DJNZ SEND_REPORT
     JP 000C1h
 '''
+    if entry == 0x2d5:
+        probe = probe.replace(f'LD BC,{0x1200 | c}', f'LD BC,{sectors << 8}')
+        probe = probe.replace(f'LD DE,{(d << 8) | 0x45}', f'LD DE,{(d << 8) | sector}')
+        probe = probe.replace('LD HL,03456h', 'LD HL,04000h')
+        probe = probe.replace('    JP 000C1h\n', f'''    LD HL,04000h
+    LD C,{sectors}
+MULTI_PAGE:
+    LD B,0
+MULTI_BYTE:
+    LD A,(HL)
+    RST 018h
+    INC HL
+    DJNZ MULTI_BYTE
+    DEC C
+    JR NZ,MULTI_PAGE
+    JP 000C1h
+''')
+    if entry == 0x77b:
+        probe = probe.replace(f'LD BC,{0x1200 | c}', 'LD BC,00882h')
+        probe = probe.replace(f'LD DE,{(d << 8) | 0x45}', 'LD DE,3')
+        probe = probe.replace('LD HL,03456h', 'LD HL,04000h')
     report_size = 25 if entry == 0x263 else 17
+    if entry == 0x2d5:
+        report_size += 256 * sectors
     if entry == 0x263:
         probe = probe.replace('    LD HL,07A00h\n    LD B,17',
             '    LD HL,07F0Dh\n    LD DE,07A11h\n    LD BC,8\n    LDIR\n'
@@ -288,6 +319,9 @@ SEND_REPORT:
         extra = ''.join(f'    LD A,{v}\n    CALL MAIN_SUB_SEND\n    JP C,FAIL\n'
                         for v in received)
     response_size = 0
+    if entry == 0x77b:
+        extra += '    LD HL,09000h\n    CALL MAIN_SUB_RECV_PAIR\n    JP C,FAIL\n'
+        response_size = 2
     if entry == 0xed:
         params = {6: (), 9: (0x7b,0,0x7b,6), 0x15: (0x7b,0,0,6), 0x12: ()}[value]
         extra = ''.join(f'    LD A,{v}\n    CALL MAIN_SUB_SEND{"_CONT" if i else ""}\n    JP C,FAIL\n'
@@ -422,7 +456,7 @@ MAIN_SUB_TIMEOUT_LIMIT EQU 65535
             image[pos+2:pos+4] = bytes(2)
         elif mutation == 'motor':
             pc = a.labels['ENTRY_SEEK']
-            pos = image.index(bytes((0xf6, 8)), pc)
+            pos = image.index(bytes((0xe6, 8)), pc)
             image[pos+1] = 0
         elif mutation == 'sense':
             image[a.labels['_entry_seek_sense']] = 0xc9
@@ -431,16 +465,8 @@ MAIN_SUB_TIMEOUT_LIMIT EQU 65535
             pos = image.index(bytes((0xaf, 0xc9)), pc)
             image[pos] = 0x3c
     elif mutation == 'seek_register':
-        # 正しいSEEKを済ませ、戻りHLだけを壊す独立した故障。
-        # 本番末尾は2バイトしか空かないため、この故障版だけ復帰経路を短縮する。
-        compact_rom, compact_used = sub.build(compact_test_build=True)
-        compact = sub._LAST_ASM
-        image = bytearray(compact_rom)
-        wrapper = 0x800 - 5
-        assert compact_used <= wrapper
-        target = compact.labels['ENTRY_SEEK']
-        image[wrapper:wrapper+5] = bytes((0xcd, target & 255, target >> 8, 0x24, 0xc9))
-        image[0x7d7:0x7d9] = wrapper.to_bytes(2, 'little')
+        # RAM上のラッパーで正しいSEEKの後にHLだけを壊す。
+        image[0x7d6:0x7d9] = bytes((0xc3, 0x00, 0x7b))
     elif mutation in ('read_skip', 'read_arg', 'read_data'):
         pc = a.labels['ENTRY_READ']
         if mutation == 'read_skip':
@@ -466,7 +492,7 @@ MAIN_SUB_TIMEOUT_LIMIT EQU 65535
         image[pos:pos+2] = bytes(2)  # 状態応答後の自動送出を再び許す故障
     (case / 'DISK.ROM').write_bytes(image)
     args = [str(repo / 'tools/harness/frontend/q88measure'), '--core', str(core),
-            '--rom-dir', str(case), '--frames', '600' if sweep else '120', '--sub-cpu-mode', '2',
+            '--rom-dir', str(case), '--frames', '600' if sweep or entry == 0x2d5 else '120', '--sub-cpu-mode', '2',
             '--disk', str(disk), '--io-log', str(case / 'io'),
             '--mem-write-log', str(case / 'mem'), '--mem-write-range', '9000-9003']
     if disk2:
@@ -511,8 +537,23 @@ MAIN_SUB_TIMEOUT_LIMIT EQU 65535
 
 
 def validate(entry, done, report, events, value, flags, d=0x23, c=0, sector=1,
-             head=0, channel='entry', queries=1, read_sector=5, read_source='entry', poll=False):
+             head=0, channel='entry', queries=1, read_sector=5, read_source='entry', poll=False,
+             sectors=1):
     assert done
+    if entry == 0x2d5:
+        expected = b''.join(bytes(((d >> 1)*97 + s*57 + i*7 + 13) & 255 for i in range(256))
+                            for s in range(sector, sector + sectors))
+        assert report[17:] == expected, '02D5の格納データ不一致'
+        commands = [v for direction,p,v,_ in events if direction == 'OUT' and p == 0xfb]
+        assert commands == [15,0,d >> 1,8,4,0,0x46,(d & 1)*4,d >> 1,d & 1,sector,1,16,14,255], '02D5のFDC引数不一致'
+        assert report[:6] == bytes((0,sectors,sector,d,0,0x40))
+        assert report[12:14] == bytes((0x54,0))
+        report = report[:17]
+    if entry == 0x77b:
+        assert report[:2] == bytes((0x81,0x42)), '077Bの送信データ不一致'
+        report = report[2:]
+        assert report[:6] == bytes((0x82,8,2,0,2,0x40))
+        assert report[12:14] == bytes((0x54,2))
     if entry == 0xed:
         expected = (bytes((0x80,)) if value == 6 else
                     bytes(i ^ 0x5a for i in range(256)) if value == 0x12 else
@@ -658,6 +699,11 @@ for entry in (*public, 0x2a4):
     else:
         raise AssertionError(f'{entry:04X}: 入口+1故障を検出できない')
     print(f'{entry:04X}: RAMプローブ・レジスタ・I/O・入口+1故障 PASS', flush=True)
+for mode, d, sectors, sector in (('CALL', 1, 16, 1), ('CALL', 2, 5, 1),
+                                  ('JP', 0x25, 2, 3)):
+    validate(0x2d5, *run(0x2d5, mode=mode, d=d, sectors=sectors, sector=sector),
+             0x35, 1, d=d, sectors=sectors, sector=sector)
+print('02D5: CALL/JP・ヘッド0/1・複数セクタの実媒体読込み PASS', flush=True)
 # ROM内のポインタをRAMプローブが読み、CALL経由で入口へ移る。
 result = run(0x7d6, mode='INDIRECT', disk2=True)
 validate(0x7d6, *result, 0x35, 1)
