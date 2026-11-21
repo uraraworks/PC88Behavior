@@ -162,3 +162,10 @@ _entry_after_bank:
     CALL MAIN_SUB_SEND
     RET C
     JP MAIN_SUB_RECV
+
+; 37C9 の送信と戻り規約はそのまま使い、37CC の AF を復元する。
+ENTRY_37CC:
+    PUSH AF
+    CALL ENTRY_37C9
+    POP AF
+    RET
