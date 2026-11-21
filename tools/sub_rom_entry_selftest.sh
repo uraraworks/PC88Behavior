@@ -2,6 +2,9 @@
 # 固定入口を自作main・自作sub・RAM上の自作プローブで検査する。
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "${1:-}" == --offline ]]; then
+  exec python3 "$REPO/tools/sub_rom_entry_offline_selftest.py"
+fi
 for name in ${!PC88_REF_@}; do unset "$name"; done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

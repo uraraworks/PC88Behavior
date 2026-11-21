@@ -119,8 +119,11 @@ class CPU:
         if op in (0xDB, 0xD3, 0x19):
             return 11
         if op in (0, 7, 0x0F, 0x1F, 0xB0, 0xB1, 0xB3, 0xB7,
-                  0xAF, 0xA7, 0xB8, 0xBB, 0xBC, 0xEB, 0xF3, 0xFB):
+                  0xAF, 0xA7, 0xB8, 0xBA, 0xBB, 0xBC, 0xEB, 0xF3, 0xFB,
+                  0x80, 0x84, 0x9F, 0x37):
             return 4
+        if op == 0xA6:
+            return 7
         raise AssertionError(f'未対応時間 {op:02X} at {self.pc - 1:04X}')
 
     def run(self, start, stop, limit=400000):
@@ -161,8 +164,8 @@ class CPU:
                           | (0x10 if (old & 15) == (0 if down else 15) else 0))
                 self.r[7] = saved_a
                 self.put(i, value)
-            elif op == 0xC6:  # ADD A,n
-                old, n = self.r[7], self.byte()
+            elif op in (0xC6, 0x80, 0x84):  # ADD A,n / B / H
+                old, n = self.r[7], self.byte() if op == 0xC6 else self.get(op & 7)
                 value = (old + n) & 255
                 self.logic(value)
                 self.f = ((self.f & ~0x15) | (1 if old + n > 255 else 0)
@@ -183,7 +186,7 @@ class CPU:
                     self.mem[addr] = self.r[7]
                 else:
                     self.r[7] = self.mem[addr]
-            elif op in (0xE6, 0xF6, 0xB0, 0xB1, 0xB3, 0xB6, 0xB7, 0xAF, 0xA7):
+            elif op in (0xE6, 0xF6, 0xB0, 0xB1, 0xB3, 0xB6, 0xB7, 0xAF, 0xA7, 0xA6):
                 a = self.r[7]
                 if op == 0xE6:
                     self.logic(a & self.byte(), 0x10)
@@ -193,9 +196,16 @@ class CPU:
                     self.logic(0)
                 elif op == 0xA7:
                     self.logic(a, 0x10)
+                elif op == 0xA6:
+                    self.logic(a & self.get(6), 0x10)
                 else:
                     self.logic(a | self.get(op & 7))
-            elif op in (0xFE, 0xB8, 0xBB, 0xBC):
+            elif op == 0x9F:  # SBC A,A
+                carry = self.f & 1
+                self.r[7], self.f = (255, 0xBB) if carry else (0, 0x42)
+            elif op == 0x37:  # SCF
+                self.f = (self.f & 0xC4) | (self.r[7] & 0x28) | 1
+            elif op in (0xFE, 0xB8, 0xBA, 0xBB, 0xBC):
                 n, a = self.byte() if op == 0xFE else self.get(op & 7), self.r[7]
                 result = (a - n) & 255
                 self.f = ((result & 0x80) | (n & 0x28) | 2
@@ -211,6 +221,11 @@ class CPU:
                 self.r[7], self.f = a, (self.f & 0xC4) | (a & 0x28) | bit
             elif op == 0xCB:
                 ext = self.byte()
+                if ext == 0x38:  # SRL B
+                    old, saved_a = self.r[0], self.r[7]
+                    self.logic(old >> 1, old & 1)
+                    self.r[0], self.r[7] = old >> 1, saved_a
+                    continue
                 assert 0x80 <= ext <= 0xFF, (pc, ext)
                 bit = 1 << ((ext >> 3) & 7)
                 value = self.get(ext & 7)
@@ -429,8 +444,9 @@ def check_build_variants():
             assert rom[pc:pc + 7] == bytes((0xDB, 0xFE, 0xE6, mask, branch, 0xFA, 0xC9))
         for addr, target in sub.PINNED_ENTRIES.items():
             if isinstance(target, str) and target != 'INLINE_FDC_READ':
-                assert rom[addr] == 0xC3
-                assert int.from_bytes(rom[addr + 1:addr + 3], 'little') == labels[target]
+                if labels[target] != addr:
+                    assert rom[addr] == 0xC3
+                    assert int.from_bytes(rom[addr + 1:addr + 3], 'little') == labels[target]
         assert rom[0x2DB:0x2DD] == bytes((0xD6, 0x07))
 
 

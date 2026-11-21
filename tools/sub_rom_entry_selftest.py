@@ -24,8 +24,11 @@ public = {0x10: 'RECV_BYTE', 0x18: 'SEND_BYTE', 0x20: 'FDC_OUT',
 def check_layout(image):
     assert image[0x2db:0x2dd] == bytes((0xd6, 0x07))
     for addr, target in public.items():
-        assert image[addr] == 0xc3, f'{addr:04X}: JP入口なし'
-        assert int.from_bytes(image[addr+1:addr+3], 'little') == a.labels[target]
+        if a.labels[target] == addr:
+            assert image[addr:addr+3] == rom[addr:addr+3], f'{addr:04X}: 直接入口不一致'
+        else:
+            assert image[addr] == 0xc3, f'{addr:04X}: JP入口なし'
+            assert int.from_bytes(image[addr+1:addr+3], 'little') == a.labels[target]
         assert a.labels[target] < 0x800
     assert image[0x2a4:0x2a7] == bytes((0x32, 0x0c, 0x7f))
     for addr in (0x10, 0x18, 0x20):

@@ -1389,6 +1389,11 @@ def build_subrom(break_write_ack=False,
     a.xor_a()                         # 確定範囲 A=0, F=44
     a.ret()
 
+    # 固定RSTの余白5Bへ置き、6か所の同一F8出力を共有する。
+    a.label("F8_CONTROL")
+    a.out_imm(P_F8, F8_CONTROL_VALUE)
+    a.ret()
+
     # 7E80..7EBF の読書きを共有。RST直後は下位番地、bit7は書込み。
     # bit6のみは下位5ビットをOUT FF、bit6・7両方なら読取り＋OR A。
     # 通常の読書きはAF（読取り時のA以外）・BC・DE・HLを保存し、戻り番地を1進める。
@@ -1630,7 +1635,7 @@ def build_subrom(break_write_ack=False,
     a.label("FDC_TC")
     # 第69版容量圧縮: 現在の2呼出元はいずれも末尾JPで入り、戻り先はAを
     # 上書きするか参照しない。AF保存を除いてもI/O列と分岐は同じ。
-    a.out_imm(P_F8, F8_CONTROL_VALUE)    # OUT $F8,0x07（モータ制御）
+    a.call("F8_CONTROL")    # OUT $F8,0x07（モータ制御）
     a.call("F7_PULSE")   # OUT $F7,0x08
     a.in_port(P_F8)                      # IN $F8（TC。読み値は捨てる）
     a.ret()
@@ -1819,7 +1824,7 @@ def build_subrom(break_write_ack=False,
     a.ld_e(0x00)
     a.label("_boot_init_drive")
     a.call("FDC_RECALIBRATE")
-    a.out_imm(P_F8, F8_CONTROL_VALUE)
+    a.call("F8_CONTROL")
     a.ld_a_e()
     a.ld_mem_a(REQ_HDR + 2)
     a.xor_a()
@@ -1955,10 +1960,11 @@ def build_subrom(break_write_ack=False,
     a.cp_n(4)
     a.jr_nc("_entry_seek_sense")
     a.ld_a_d()
-    a.cp_n(0x3F)
-    a.ld_a(F8_CONTROL_VALUE)
-    a.jr_c("_entry_seek_motor")
-    a.or_n(8)                       # D=3FおよびD>=7Fの確定範囲を満たす
+    # D>=3FならADDの桁上りを8へ変換する。旧分岐と同じ07/0F、1B短縮。
+    a.add_a_n(0xC1)
+    a.sbc_a_a()
+    a.and_a(8)
+    a.or_n(F8_CONTROL_VALUE)
     a.label("_entry_seek_motor")
     a.out_a(P_F8)
     a.ld_a_d()
@@ -2468,7 +2474,7 @@ def build_subrom(break_write_ack=False,
     a.ld_hl_imm(SECTOR_BUF)
 
     a.label("_general_read_at")
-    a.out_imm(P_F8, F8_CONTROL_VALUE)
+    a.call("F8_CONTROL")
     a.push_hl()                         # decode/SEEKがHLを使う間、読み先を保持
     a.call("_read_request_decode")     # 第223版: 1.36a節の論理トラック解釈（A=C）
     # 第233版の既存処理圧縮(1/3): FDC_SEEKはEを要求から設定する。
@@ -2572,7 +2578,7 @@ def build_subrom(break_write_ack=False,
     # 第68版・m7bz訂正: 長さ261 run末尾からWRITE発行までにモータ制御
     # OUT F8 1件・F7出力1件・TC入力0件（各8/8）。TC入力はデータ直後に
     # FDC_WRITE_SECTORが行うため、READ用FDC_TCをここでは流用しない。
-    a.out_imm(P_F8, F8_CONTROL_VALUE)
+    a.call("F8_CONTROL")
     # 公式8/8のWRITE直前FDC列はSEEK→SENSE INTERRUPT→SENSE DRIVE。
     # FDC_SEEKがSENSE INTERRUPTまで含むため、制御レコードの論理トラック
     # からCを再導出してSEEKし、ドライブ状態を1回読んでからF7を出す。
@@ -2620,7 +2626,7 @@ def build_subrom(break_write_ack=False,
     # 起動時バルク用の6バイト転記。BCは直後に再設定される。
     a.ld_bc_imm(6)
     a.ldir()
-    a.out_imm(P_F8, F8_CONTROL_VALUE)
+    a.call("F8_CONTROL")
     a.ld_hl_mem(BR_CPOS)             # 第231版容量圧縮: 隣接バイトを読んだHは直後に置換
     a.ld_h_n(REQ_HDR >> 8)
     a.ld_a_hl()
@@ -3271,7 +3277,7 @@ def build_subrom(break_write_ack=False,
         # 第33版1.26節: 5件目の受理解除OUT $FFと、FDC READ系最初の
         # IN $FAの間に置く単発モータ制御。結果後の三つ組みとは異なり、
         # OUT $F7 / IN $F8を伴わせない。
-        a.out_imm(P_F8, F8_CONTROL_VALUE)
+        a.call("F8_CONTROL")
         a.ld_a_mem(REQ_HDR + 4)
         # 第34版1.27節: SEEK完遂後、READ DATA前にドライブ状態を1回
         # 問い合わせる。結果1バイトは外部応答へ使わず読み捨てる。
@@ -4062,6 +4068,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     atomic_sizes = {pc: 7 for name, pc in a.labels.items() if name.startswith("WAIT_FE_")}
     for start, end in (("RECV_BYTE", "RECV_FIRST_ARMED"),
                        ("RECV_FIRST_ARMED", "SEND_BYTE"),
+                       ("SEND_BOOT_SINGLE_TRACKED", "BOOT_HANDSHAKE"),
                        ("_general_load_check", "_general_transfer_end")):
         lo, hi = a.labels[start], a.labels[end]
         atomic_sizes[lo] = sum(len(r[4]) for r in records if lo <= r[0] < hi)
@@ -4070,9 +4077,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # RSTの後ろの5バイトへ、他からのフォールスルーが無い小ルーチンを収める。
     # _window_run_known は直前がRETで、条件分岐からのみ到達する。
     packed = {}
-    for name, slot, end in (("ENTRY_REQUEST_RETURN", 0x33, "ENTRY_SEEK"),
+    for name, slot, end in (("F8_CONTROL", 0x23, "STATE_ACCESS"),
+                            ("ENTRY_REQUEST_RETURN", 0x33, "ENTRY_SEEK"),
                             ("_window_run_known", 0x2B, "_window_run_lengths"),
-                            ("ENTRY_CALCULATE", 0x23, "STATE_ACCESS"),
                             ("FDC_TIMEOUT_MARK", 0x0B, "RECV_WORD_BE"),
                             ("RECV_WORD_BE", 0x13, "FDC_READ_SECTOR"),
                             ("FDC_OUT_THEN_N1", 0x1B, "_exchange14_bulk_check"
@@ -4133,7 +4140,32 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
             lo, hi = a.labels[start], a.labels[end]
             movable.append([r for r in records if lo <= r[0] < hi])
             records = [r for r in records if not lo <= r[0] < hi]
-    all_records = records + [r for group in movable for r in group]
+    # B123容量圧縮: 固定入口へ本体を直接置けるものはJP中継を省く。
+    # 送受信・状態・FDCのRST中継は残す。割込み本体だけは0038へ直置きする。
+    # 通常送出の時刻はsubrom_atn_selftestの全I/O照合で固定する。
+    inline_groups = {}
+    for start, end in (("ENTRY_FDC_RESULT", "ENTRY_RECV_FOUR"),
+                       ("ENTRY_F7", "ENTRY_REQUEST"),
+                       ("ENTRY_REQUEST", "ENTRY_REQUEST_RETURN"),
+                       ("ENTRY_READ", "_read_request_decode"),
+                       ("ENTRY_SEEK", "FDC_BEGIN"),
+                       ("ENTRY_CALCULATE", "F8_CONTROL"),
+                       ("FDC_OUT", "_fdc_out_ready"),
+                       ("IRQ_HANDLER", "WAIT_FE_RECV_ACK_DONE"),
+                       ("ENTRY_RECV_FOUR", None)):
+        lo, hi = a.labels[start], a.labels[end] if end else len(a.code)
+        group = [r for r in records if lo <= r[0] < hi]
+        records = [r for r in records if not lo <= r[0] < hi]
+        for candidate in movable[:]:
+            selected = [r for r in candidate if lo <= r[0] < hi]
+            if selected:
+                group.extend(selected)
+                candidate[:] = [r for r in candidate if not lo <= r[0] < hi]
+                if not candidate:
+                    movable.remove(candidate)
+        inline_groups[start] = sorted(group, key=lambda r: r[0])
+    all_records = (records + [r for group in movable for r in group]
+                   + [r for group in inline_groups.values() for r in group])
     widened = set()
     for attempt in range(32):
         b = Asm(a.org)
@@ -4157,8 +4189,35 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 b.nop()  # 02A4の固定入口まで埋める
             elif target is None:
                 b.ld_mem_a(0x7F0C)
+            elif (target in inline_groups
+                  and addr == max(site for site, name in PINNED_ENTRIES.items()
+                                  if name == target)):
+                for rec in inline_groups[target]:
+                    emit_record(rec)
+                if pending and b.pc > min(pending):
+                    raise ValueError(f"固定入口本体の重なり: {target}")
             else:
                 b.jp(target)
+        # 命令サイズを固定したグループを穴へ入れる。遠いJRは次回にJPへ広げる。
+        def group_size(group):
+            return sum(len(r[4]) + (1 if r[0] in widened else 0) for r in group)
+        def emit_record(rec):
+            pc, size, kind, text, raw, target = rec
+            if pc in widened:
+                op = {0x18: 0xC3, 0x20: 0xC2, 0x28: 0xCA,
+                      0x30: 0xD2, 0x38: 0xDA}[raw[0]]
+                raw = bytes((op, 0, 0))
+                target = (target[0], "abs")
+                text = text.replace("JR ", "JP ", 1)
+            newpc = b.pc
+            for offset in range(size):
+                reloc[pc + offset] = newpc + min(offset, len(raw)-1)
+            b._note_suppress += 1
+            b.db(*raw)
+            b._note_suppress -= 1
+            b._emit_asm.append((kind, newpc, len(raw), text))
+            if target:
+                b.fixups.append((newpc+1, *target))
         # リセット7バイトとRSTテーブル。RSTの8バイト枠を侵さない。
         for rec in records[:3]:
             pc, size, kind, text, raw, target = rec
@@ -4183,28 +4242,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                         b.fixups.append((newpc+1, *target))
         remaining = sorted(movable, key=lambda group: sum(len(r[4]) for r in group),
                            reverse=not small_first)
-        # 命令サイズを固定したグループを穴へ入れる。遠いJRは次回にJPへ広げる。
-        def group_size(group):
-            return sum(len(r[4]) + (1 if r[0] in widened else 0) for r in group)
-        def emit_record(rec):
-            pc, size, kind, text, raw, target = rec
-            if pc in widened:
-                op = {0x18: 0xC3, 0x20: 0xC2, 0x28: 0xCA,
-                      0x30: 0xD2, 0x38: 0xDA}[raw[0]]
-                raw = bytes((op, 0, 0))
-                target = (target[0], "abs")
-                text = text.replace("JR ", "JP ", 1)
-            newpc = b.pc
-            for offset in range(size):
-                reloc[pc + offset] = newpc + min(offset, len(raw)-1)
-            b._note_suppress += 1
-            b.db(*raw)
-            b._note_suppress -= 1
-            b._emit_asm.append((kind, newpc, len(raw), text))
-            if target:
-                b.fixups.append((newpc+1, *target))
         # 残った独立ルーチンは本体末尾へ置く。
         queue = list(records[3:])
+        previous_main_text = records[2][3]
         while queue or remaining:
             if not queue:
                 group = remaining.pop(0)
@@ -4222,7 +4262,16 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
             while pending and b.pc + required > min(pending) - 2:
                 addr = min(pending)
                 skip = f"_pin_skip_{addr:04x}"
-                b.jr(skip)
+                # RET/無条件JPの後ろは実行が流れ込まないため、入口を
+                # 飛び越すJR自体が不要。条件付きRET/JPは対象外。
+                # 穴へ移したルーチンや固定入口JPではなく、主線の直前を
+                # 見る。同じ命令の前で複数入口を跨ぐ場合も判定を維持する。
+                terminal = (previous_main_text in ("RET", "RETI", "JP (HL)")
+                            or str(previous_main_text).endswith("\n    RET")
+                            or (str(previous_main_text).startswith("JP ")
+                                and "," not in previous_main_text))
+                if not terminal:
+                    b.jr(skip)
                 for group in sorted(remaining, key=group_size, reverse=True):
                     if group_size(group) <= addr - b.pc:
                         for item in group:
@@ -4235,6 +4284,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                     entry(b.pc)
                 b.label(skip)
             emit_record(rec)
+            previous_main_text = text
         reloc[len(a.code)] = b.pc
         body_end = b.pc
         while pending:
