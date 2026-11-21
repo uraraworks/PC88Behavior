@@ -27,6 +27,7 @@ class CPU(Z80Mini):
         self.sp = 0xE500
         self.t = 0
         self.ins = 0xFF
+        self.in_ports = []
         self.outs = []
 
     def flag(self, value):
@@ -137,7 +138,7 @@ class CPU(Z80Mini):
             else: raise AssertionError((hex(self.cur_pc),'ED',hex(sub)))
         elif op in (0xDB,0xD3):
             port=self.fetch(); self.t+=11
-            if op==0xDB: self.a=self.ins
+            if op==0xDB: self.in_ports.append(port); self.a=self.ins
             else: self.outs.append((port,self.a))
         else: raise AssertionError(f'未対応命令 {op:02X} at {self.cur_pc:04X}')
 
@@ -159,6 +160,31 @@ def bank_object(bank, labels, work):
     overrides={eq:labels[lab] for attr in dir(build) if attr.startswith('EXT_BANK') and attr.endswith('ADDR_LABELS')
                for eq,lab in getattr(build,attr).items() if lab in labels}
     return assemble(compose_bank_text(ROOT/f'src/ext_bank/bank{bank}.asm',overrides,labels['MBF_ADD']), work/f'bank{bank}.asm')
+
+
+def b124_cases(rom):
+    for iff in (0, 1):
+        for af in (0, 0x19FF, 0xA681, 0xFFFF):
+            for entry in (0x4047, 0x71D9):
+                c=CPU(rom); c.iff=iff; c.set_af(af); c.set_bc(0xBEEF)
+                c.set_de(0xAB78); c.set_hl(0x4321); c.ix=0x1357; c.iy=0x2468
+                c.m[0xF00C:0xF014]=b'\xA5'*8
+                c.call(entry)
+                assert (c.af(),c.bc(),c.de(),c.hl()) == ((0x0B10,2,0x26,0xF013) if entry==0x4047 else (0x0110,2,0x78,0xF013))
+                assert (c.ix,c.iy,c.sp,c.iff)==(0x1357,0x2468,0xE500,1)
+                assert not c.outs and not c.in_ports
+                assert c.m[0xF00C:0xF014] == (b'\xA5'+bytes(6)+b'\xA5' if entry==0x4047 else b'\xA5'*8)
+            for pointer in (0,0xEFCD,0xE800):
+                c=CPU(rom); c.iff=iff; c.set_af(af); c.ix=0x1357; c.iy=0x2468
+                c.m[0xE6CB:0xE6CD]=pointer.to_bytes(2,'little')
+                c.m[0xEFCC:0xEFD4]=b'\xA5'*8
+                c.m[0xE800:0xE806]=b'\xA5'*6
+                c.call(0x35D9)
+                assert (c.a,c.bc(),c.de(),c.hl(),c.ix,c.iy,c.sp,c.iff)==(0x1F,0,0xEFD9,0xEFD2,0x1357,0x2468,0xE500,iff)
+                assert c.m[0xEFCC:0xEFD4]==b'\xA5'+bytes(6)+b'\xA5'
+                assert c.m[0xE800:0xE806]==(bytes(3)+b'\xA5'*3 if pointer==0xE800 else b'\xA5'*6)
+                assert not c.outs and not c.in_ports
+    print('PASS: B124 3入口・レジスタ・IFF・時計固定値・輪の消去')
 
 
 def hook_cases(rom, obj, work):
@@ -325,7 +351,7 @@ def main():
         for bank in range(4):
             name=f'N88_{bank}.ROM'
             check_bank((romdir/name).read_bytes(),json.loads((romdir/'ext_bank_layout'/f'{name}.json').read_text()),bank)
-        hook_cases(rom,obj,work); basic_cases(rom,obj,work)
+        b124_cases(rom); hook_cases(rom,obj,work); basic_cases(rom,obj,work)
         print('PASS: main/N各32KB・拡張各8KB、L1/L3窓検査（ビルド内）')
 
 if __name__=='__main__': main()

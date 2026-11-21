@@ -2796,10 +2796,13 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
     )
     if enable_ext_bank_selftest:
         combined += f'\nINCLUDE "{ext_bank_wincall_probe_path}"\n'
+        calendar = (REPO / "src/l3_main/calendar_entries.asm").read_text(encoding="utf-8")
+        combined += '\nENTRY_71D9:\n' + calendar.split("ENTRY_71D9:", 1)[1].split("ENTRY_35D9:", 1)[0]
     else:
-        # プローブの旧17Bは未配置の空きにする。後続の常駐部とmain-sub末尾は
-        # 動かさない（DSで使用済み領域にはしない）。
-        combined += '\nORG $ + 17\n'
+        # プローブの旧17Bに時計書込み入口（15B）を置き、後続は動かさない。
+        calendar = (REPO / "src/l3_main/calendar_entries.asm").read_text(encoding="utf-8")
+        clock_write = calendar.split("ENTRY_71D9:", 1)[1].split("ENTRY_35D9:", 1)[0]
+        combined += '\nENTRY_71D9:\n' + clock_write + '\nORG $ + 2\n'
     combined += f'\nINCLUDE "{REPO / "src/ext_bank/capacity_main.asm"}"\n'
     measure_driver_include = ""
     if enable_main_sub_read:
@@ -2924,6 +2927,8 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
         end = keyboard_entries.index("ENTRY_35CE:\n", start)
         keyboard_entries = keyboard_entries[:start] + "ENTRY_3080:\n    RET\n\n" + keyboard_entries[end:]
     entries += keyboard_entries
+    calendar = (REPO / "src/l3_main/calendar_entries.asm").read_text(encoding="utf-8")
+    entries += calendar.split("ENTRY_71D9:", 1)[0] + "ENTRY_35D9:" + calendar.split("ENTRY_35D9:", 1)[1]
     entries += (REPO / "src/l3_main/screen_mode.asm").read_text(encoding="utf-8")
     entries += (REPO / "src/l3_main/screen_entry.asm").read_text(encoding="utf-8")
     entries += measure_driver_include
@@ -3108,11 +3113,14 @@ PINNED_ENTRIES = {
     0x3080: "ENTRY_3080",
     0x3391: "ENTRY_3391",
     0x35CE: "ENTRY_35CE",
+    0x35D9: "ENTRY_35D9",
     0x369A: "ENTRY_369A", 0x37C9: "ENTRY_37C9",
     0x37CC: "ENTRY_37CC",
     0x37D2: "ENTRY_37D2", 0x3847: "ENTRY_3847",
+    0x4047: "ENTRY_4047",
     0x6F6B: "ENTRY_6F6B",
     0x7071: "ENTRY_7071",
+    0x71D9: "ENTRY_71D9",
 }
 
 
@@ -3132,7 +3140,8 @@ def check_pinned_entries(rom, asm):
 def assemble_pinned(src_path):
     """INCLUDEを展開し、命令境界へJR/DS/JPを挿入して再アセンブル。
 
-    各入口を昇順で確定する。候補は近い境界からJRの届く範囲で後退し、
+    各入口を昇順で確定する。近接入口は一括配置し、6F6B手前の
+    非実行領域に35D9本体を収める。候補は近い境界からJRの届く範囲で後退し、
     既存JR/DJNZが範囲外になれば別の境界を試す。後続入口が置けない場合も
     前の候補へ戻る。JRで配置できなければ更に手前からJPで飛び越す。
     表の行は候補にしないのでDB/DW/DSを分断しない。
@@ -3163,7 +3172,7 @@ def assemble_pinned(src_path):
             return rows, obj
         address, body = entries[index]
         group = [(address, body)]
-        while index + len(group) < len(entries) and entries[index + len(group)][0] == group[-1][0] + 3:
+        while index + len(group) < len(entries) and entries[index + len(group)][0] - group[-1][0] <= 16:
             group.append(entries[index + len(group)])
         lower = entries[index - 1][0] + 3 if index else 0
         candidates = [(pc, no) for pc, chunk, no, raw in obj.listing
@@ -3175,16 +3184,35 @@ def assemble_pinned(src_path):
                     if pc < address - 126]
         choices += [(pc, no, "JP") for pc, no in reversed(candidates)
                     if address - 126 <= pc <= address - 3]
+        if address == 0x6F6B:
+            start = obj.labels["ENTRY_35D9"]
+            end = next(pc + len(chunk) for pc, chunk, _, raw in obj.listing
+                       if pc >= start and raw.strip().upper() == "RET")
+            choices = [(pc, no, jump) for pc, no, jump in choices
+                       if pc + (2 if jump == "JR" else 3) + end - start <= address]
         nonlocal attempts
         for pc, no, jump in choices:
             attempts += 1
             if attempts > 4096:
                 raise z80text.AsmError("固定入口を命令境界へ配置できない（探索上限）")
             after = f"PINNED_{address:04X}_AFTER"
-            block = [f"    {jump} {after}", f"    DS 0x{address:04X}-$"]
-            block += [f"PINNED_{addr:04X}: JP {target}" for addr, target in group]
+            block = [f"    {jump} {after}"]
+            if address == 0x6F6B:
+                calendar = (REPO / "src/l3_main/calendar_entries.asm").read_text(encoding="utf-8")
+                moved = ("ENTRY_35D9:" + calendar.split("ENTRY_35D9:", 1)[1]).splitlines()
+                block += moved
+            block.append(f"    DS 0x{address:04X}-$")
+            for addr, target in group:
+                if addr != address:
+                    block.append(f"    DS 0x{addr:04X}-$")
+                block.append(f"PINNED_{addr:04X}: JP {target}")
             block.append(f"{after}:")
             trial = rows[:no - 1] + block + rows[no - 1:]
+            if address == 0x6F6B:
+                old = max(i for i, row in enumerate(trial) if row == "ENTRY_35D9:")
+                if trial[old:old + len(moved)] != moved:
+                    raise z80text.AsmError("35D9本体の移設位置が不正")
+                del trial[old:old + len(moved)]
             try:
                 assembled = compile_lines(trial)
             except z80text.AsmError:
@@ -3674,17 +3702,19 @@ def main():
 
         relay, nrom, n_used = build_n_rom(rom, asm, work, enable_l4_selftest=args.enable_l4_selftest)
         # ビルドごとに測定コードの長さが異なる。明示された埋め草と
-        # 未使用末尾だけから中継の格納場所を選び、コードを上書きしない。
+        # 未使用末尾と固定入口の非実行の埋め草から選び、コードを上書きしない。
         occupied = bytearray(N88_SIZE)
         for addr, chunk, _line, raw in asm.listing:
             if addr == asm.labels['AEL_ROM_LAYOUT_PAD'] and raw.strip().upper().startswith('DS '):
                 continue
+            if (addr + len(chunk) in PINNED_ENTRIES
+                    and re.match(r'\s*DS\s+0x[0-9A-F]+-\$\s*$', raw, re.I)):
+                continue  # 固定入口を跨ぐジャンプで実行されない埋め草
             occupied[addr:addr + len(chunk)] = b'\1' * len(chunk)
         occupied[ROM_VERSION_RESERVED_ADDR] = 1
         relay_start = min(memmap.CONSTANTS['MM_N_RELAY_SOURCE'], ROM_VERSION_RESERVED_ADDR - len(relay))
         if any(occupied[relay_start:relay_start + len(relay)]):
-            last_used = max(i for i, value in enumerate(occupied) if value) + 1
-            relay_start = next((start for start in range(N88_SIZE - len(relay), last_used - 1, -1)
+            relay_start = next((start for start in range(N88_SIZE - len(relay), -1, -1)
                                 if not any(occupied[start:start + len(relay)])), None)
             if relay_start is None:
                 raise SystemExit('N中継を格納できる連続領域がない')

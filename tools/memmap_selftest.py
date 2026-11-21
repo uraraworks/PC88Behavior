@@ -18,6 +18,9 @@ import z80text
 
 # 番地ではない値のみ。ファイル・命令全体・個数を固定し、新規の直書きは許さない。
 ALLOW = {
+    ("l3_main/calendar_entries.asm", "LD HL,0xF00D"): "B124 時計読出し先",
+    ("l3_main/calendar_entries.asm", "LD HL,0xF013"): "B124 時計入口の戻り値",
+    ("l3_main/calendar_entries.asm", "LD DE,0xEFD9"): "B124 キー消去の戻り値",
     ("l3_main/keyboard_entry.asm", "ENTRY_3080_HL_RETURN_VALUE EQU 0F000h"): "3080の戻り時HL値（main-rom-entry.md 1.5.1）",
     ("l3_main/rom_entries.asm", "ENTRY_369A_ERROR_HL_VALUE EQU 0EF60h"): "369A異常時のHL値（main-rom-entry.md 第4版追加）",
     ("l3_main/screen_entry.asm", "ENTRY_7071_DE_RETURN_VALUE EQU 0FF80h"): "7071の戻り時DE値（main-rom-entry.md 1.6）",
