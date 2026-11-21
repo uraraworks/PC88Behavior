@@ -28,6 +28,9 @@ def assemble(work, name, text, origin):
 def boot_disk(work, screen_source=None):
     boot = assemble(work, 'boot', '''
     ORG 0xC000
+    LD A,(0xEC85)
+    OR A
+    JP NZ,failed
     LD SP,0xE500
     LD BC,2
     LD HL,0xC100

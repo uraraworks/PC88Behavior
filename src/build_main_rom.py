@@ -314,6 +314,8 @@ BOOT_SECTOR_TEXT = """\
     LD SP,0E5F6h
     LD HL,BOOT_SECTOR_RETURN
     PUSH HL                     ; SP=E5F4、先頭2バイトは戻ればBASICへ進む番地（第3.2節）
+    XOR A                       ; 読み込んだドライブ1（サブへの要求と同じ番号）
+    LD (0EC85h),A              ; 起動ドライブ番号。文字列連結の一時領域と重なる
     LD HL,00100h
     PUSH HL
     POP AF                      ; AF=0100
