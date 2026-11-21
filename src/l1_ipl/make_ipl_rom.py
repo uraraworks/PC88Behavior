@@ -800,7 +800,8 @@ def build_n88(stop_after=None, font_sample=False):
 
     # ---- リセットベクタ ----
     a.di()
-    a.ld_sp(STACK)
+    a.jp("RESET_STUB")
+    # 旧入口の JP を残し、以降の固定配置を変えない。
     a.jp("MAIN")
 
     # 0038h / 0066h。RST 38h（IM1固定ベクタ）と NMI は使わない設計だが、
@@ -840,6 +841,16 @@ def build_n88(stop_after=None, font_sample=False):
                 0x00,0x47, 0x07,0x47, 0x38,0x47, 0x3F,0x47)
     a.label("T_PAL_P0"); a.data(*T_PAL_P0)
     a.label("T_PAL_P3"); a.data(*T_PAL_P3)
+
+    # 00A0 は既存サブルーチンと重なるため、ベクタページ手前の
+    # 空きに置く。0002 は JP の下位バイト A0 になる。
+    if a.pc > 0x01A0:
+        raise ValueError("リセットスタブが既存配置と重なる")
+    while a.pc < 0x01A0:
+        a.data(FILL)
+    a.label("RESET_STUB")
+    a.ld_sp(STACK)
+    a.jp("MAIN")
 
     # ---- IM 2 ベクタテーブル ----
     # `(I<<8) | (level<<1)` で参照される（level: 0=RS232C, 1=VSYNC, 2=RTC。

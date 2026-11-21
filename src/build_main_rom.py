@@ -2554,12 +2554,11 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
         raise SystemExit("起動時ポート0x31の0x19出力が10箇所見つからない")
     ipl_text = ipl_text.replace(
         P31_OLD, "    LD A,0x19\n    LD (MM_SCR_P31),A\n    OUT (0x31),A\n")
-    # SCREEN_INITとVSYNCハンドラはIM 2表の前にある。増加分を
-    # 配置用の埋め草から引き、表のページ境界を維持する。
-    vec_pad = "    db 0x00\n" * 17 + "VEC_TABLE:\n"
-    if ipl_text.count(vec_pad) != 1:
-        raise SystemExit("IM 2 表直前の配置用埋め草が不足")
-    ipl_text = ipl_text.replace(vec_pad, "VEC_TABLE:\n", 1)
+    # 増加分をスタブ手前の埋め草から引き、スタブとIM 2表を固定する。
+    reset_pad = "    db 0x00\n" * 17 + "RESET_STUB:\n"
+    if ipl_text.count(reset_pad) != 1:
+        raise SystemExit("リセットスタブ直前の配置用埋め草が不足")
+    ipl_text = ipl_text.replace(reset_pad, "RESET_STUB:\n", 1)
 
     screen_text = SCREEN_ASM.read_text(encoding="utf-8")
     def build_value(env_name, pattern, fallback, git_args, git_prefix=None):
