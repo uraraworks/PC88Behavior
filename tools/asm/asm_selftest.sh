@@ -59,8 +59,9 @@ FROZEN_SUBROM_COMMIT=97430aa
 FROZEN_SUBROM_DISK_SHA="6723a104a4f47e0aa6398f528ef3b124c11c99ad83e69c050ad984525bcb93ba"
 # sub-rom-entry第5版: 0263/07D6/048F、共通化と固定入口間の空白利用を反映。
 # 第6版（216c2bf）: FDC結果取得と4バイト受信の公開入口を反映。
-# 第7版の固定入口・作業域変更後の本番バイト列を固定する。
-EXPECT_SUBROM_DISK_SHA="1d4036e7bb665adda571fdf96492d4cba045c8a7532cd067756f27b0ed489859"
+# 第7版以降の本番変更: 92b6dae (ATN打切り)、e4271cd (圧縮)、
+# 3f3e8bf (公開入口追加)、aacd8c4 (入口SP初期化)、ea24c9a (作業域移動)。
+EXPECT_SUBROM_DISK_SHA="2b981bf19e337d3ee9f6e9e7cb451ce721e398651512542f6b98c80635cee448"
 
 sha256_of() {
     if command -v shasum >/dev/null 2>&1; then
@@ -301,8 +302,9 @@ fi
 SUB_INJECT_OUT="$WORK/sub_inject_out"
 SUB_INJECT_ASM="$WORK/sub_inject.asm"
 mkdir -p "$SUB_INJECT_OUT"
+# 陽性対照だけ旧run継続を注入して空きを作り、raw検出自体は維持する。
 if PC88_BULK_READ_INTERVENTION_LIMIT=3 PC88_ASM_INJECT_RAW_DB=1 python3 src/l3_service/make_subrom.py "$SUB_INJECT_OUT" \
-        --probe-site general_read_request --probe-mode clear \
+        --probe-site general_read_request --probe-mode clear --break-run-continuation \
         --emit-asm "$SUB_INJECT_ASM" > "$WORK/sub_inject.log" 2>&1; then
     inject_sub_raw="$(sed -n 's/.*raw=\([0-9]*\).*/\1/p' "$WORK/sub_inject.log")"
     if [ -n "$inject_sub_raw" ] && [ "$inject_sub_raw" -gt 0 ]; then

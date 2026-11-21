@@ -4168,6 +4168,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                        ("WAIT_FE_SEND_RECV_READY", "WAIT_FE_SEND_ACK_DONE"),
                        ("WAIT_FE_SEND_ACK_DONE", "WAIT_FE_SEND_STATUS_CLEAR"),
                        ("WAIT_FE_SEND_STATUS_CLEAR", "RECV_BYTE")):
+        # 故障注入の旧ディスパッチ構造にはバルク送信自体がない。
+        if start == "BULK_SEND_BEGIN" and start not in a.labels:
+            continue
         lo, hi = a.labels[start], a.labels[end] if end else len(a.code)
         group = [r for r in records if lo <= r[0] < hi]
         movable.append(group)

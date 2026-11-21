@@ -98,16 +98,22 @@ def run():
                 '20 end', 'delete 10', 'delete 20' if name == 'normal' else 'delete 10',
                 'poke &he000,err', 'run'])
             if vals.get(0xe000) != err or (vals.get(0xe001) == 42) != executed:
-                raise ValueError(name+' DELETE検出/行生存が不一致')
-            # 検出中継内のN側選択OUTを数え、2回目には検出しないことを確認。
-            probe_out = memmap.CONSTANTS['MM_N_PROBE'] + 3
-            probe_count = 0
-            for line in (work/'io.log').read_text().splitlines():
+                raise ValueError(f'{name} DELETE検出/行生存が不一致: {vals}')
+            # B125で中継のOUTが共通RSTへ移動した。割込み禁止側のOUTを数える。
+            # 正常時は3署名検査＋DELETEのN側呼出し2回、欠落・破損時は
+            # 最初の署名不一致1回。追加検査や二重検出も件数不一致で捕捉する。
+            probe_out = memmap.CONSTANTS['MM_PORT31_WRITE'] + 0x13
+            select_count = 0
+            io_lines = (work/'io.log').read_text().splitlines()
+            if not any(line.startswith('# 取りこぼし: 0件 /') for line in io_lines):
+                raise ValueError(name+' I/O記録が欠落')
+            for line in io_lines:
                 match = re.fullmatch(r'\s*\d+\s+\d+\s+\d+\s+main\s+OUT\s+0031\s+([0-9A-F]{2})\s+([0-9A-F]{4})\s*', line)
                 if match and int(match[2], 16) == probe_out and int(match[1], 16) & 4:
-                    probe_count += 1
-            if probe_count != (3 if name == 'normal' else 1):
-                raise ValueError(name+' 検出回数が不一致')
+                    select_count += 1
+            expected = 5 if name == 'normal' else 1
+            if select_count != expected:
+                raise ValueError(f'{name} N側選択回数が不一致: {select_count} (期待 {expected})')
             print(name+' DELETE: OK', flush=True)
         commands = ['clear 200,&hdfff', 'new', 'poke &he001,0:poke &he003,0',
                     '10 rem nlistmark', '20 poke &he001,42:end',
@@ -133,9 +139,10 @@ def run():
     CALL test_loop
     RET
 test_loop:
-    LD HL,0xE600
+    ; E6C1〜E6C3はポート控えなので、検査用の空き領域を使う。
+    LD HL,0xC000
     LD (HL),0x55
-    LD DE,0xE601
+    LD DE,0xC001
     LD BC,255
     LDIR
     LD BC,0
