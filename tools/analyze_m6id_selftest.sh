@@ -54,11 +54,18 @@ digest = m6ib.rom_set_sha256(rom_dir)
 rows = [event(1, 1, "9999")]
 before = a.summarize("D-B0", rows, 0, rom_dir, digest, None)
 (rom_dir / "generated.srm").write_bytes(b"synthetic")
-if m6ib.sizes_valid(rom_dir):
-    raise SystemExit("G8陰性対照が旧条件を壊していない")
+if not m6ib.sizes_valid(rom_dir):
+    raise SystemExit("G8非ROMファイルがサイズ検査に影響した")
 after = a.summarize("D-B0", rows, 0, rom_dir, digest, None)
 if not before["reached"] or not after["reached"] or before != after:
     raise SystemExit("G8余分なファイルで到達判定が変化した")
+
+# サイズ検査は非ROMを無視するため、余分なROMで旧条件の陰性対照を維持する。
+(rom_dir / "EXTRA.ROM").write_bytes(b"synthetic")
+if m6ib.sizes_valid(rom_dir):
+    raise SystemExit("G8余分なROMをサイズ検査が検出できない")
+if a.summarize("D-B0", rows, 0, rom_dir, digest, None) != before:
+    raise SystemExit("G8余分なROMで到達判定が変化した")
 
 print("analyze_m6id_selftest: 項目数=5、G5=4・G8=1 OK（別PC長時間連続の陰性対照あり）")
 PY
