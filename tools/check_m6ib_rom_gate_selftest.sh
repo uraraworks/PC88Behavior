@@ -35,6 +35,13 @@ for negative in (size, boundary):
 # 正典名を無差別に除外してRAM衝突を見逃さないことも確認する。
 sys.path.insert(0, str(repo / "tools"))
 import check_m6ib_rom_gate as gate
+import build_m6ib_measure_rom as m6ib
+romdir = work / 'ok/b1'
+assert m6ib.sizes_valid(romdir)  # 公開入口一覧などの非ROMファイルを許容
+extra = romdir / 'unexpected.ROM'
+extra.write_bytes(b'')
+assert not m6ib.sizes_valid(romdir)
+extra.unlink()
 original_assemble = gate.mainrom.assemble
 def collision_assemble(text, work):
     rom, asm = original_assemble(text, work)

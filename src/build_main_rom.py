@@ -2771,6 +2771,12 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
     if enable_ext_bank_selftest:
         ext_bank_wincall_probe_path.write_text(
             EXT_BANK_WINCALL_PROBE_ASM.read_text(encoding="utf-8"), encoding="utf-8")
+        # 自己検査専用プローブを窓内の埋め草に収める。本番の配置は変更しない。
+        pad_mark = "AEL_ROM_LAYOUT_PAD:\n"
+        if run_text.count(pad_mark) != 1:
+            raise SystemExit("自己検査プローブの埋め草が一意でない")
+        run_text = run_text.replace(pad_mark, f'INCLUDE "{ext_bank_wincall_probe_path}"\n' + pad_mark)
+        run_path.write_text(run_text, encoding="utf-8")
 
     if inject_ext_bank_window_fault:
         pad_mark = "AEL_ROM_LAYOUT_PAD:\n"
@@ -2817,7 +2823,6 @@ def build_combined_asm(work: pathlib.Path, extra_lines: int, inject_fault: bool,
         + f'\nINCLUDE "{save_path}"\n'
     )
     if enable_ext_bank_selftest:
-        combined += f'\nINCLUDE "{ext_bank_wincall_probe_path}"\n'
         calendar = (REPO / "src/l3_main/calendar_entries.asm").read_text(encoding="utf-8")
         combined += '\nENTRY_71D9:\n' + calendar.split("ENTRY_71D9:", 1)[1].split("ENTRY_35D9:", 1)[0]
     else:

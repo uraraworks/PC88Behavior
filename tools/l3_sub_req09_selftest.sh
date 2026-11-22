@@ -47,9 +47,26 @@ assert not any(k.startswith('PC88_REF_') for k in os.environ)
 rom, used = sub.build()
 assert used <= sub.SUB_ROM_FETCH_WINDOW
 for entry, target in ((0x08, 'FDC_BEGIN'), (0x28, 'FDC_IN'),
-                      (0x38, 'IRQ_HANDLER'), (0xc1, 'SUB_REQUEST_RETURN')):
+                      (0xc1, 'SUB_REQUEST_PUBLIC_RETURN')):
     assert rom[entry] == 0xc3
     assert int.from_bytes(rom[entry+1:entry+3], 'little') == sub._LAST_ASM.labels[target]
+# 0038はJPだけでなく直置きも可能。入口から実行してMSR読出し、
+# AF保存、割込み復帰を検証し、命令の配置形式には依存しない。
+sys.path.insert(0, str(repo / 'src/l3_service'))
+from subrom_atn_selftest import CPU
+class IRQPeer:
+    def read(self, port):
+        assert port == 0xfa
+        return 0x80
+    def write(self, port, value):
+        raise AssertionError('割込み中の予期しない出力')
+cpu = CPU(rom, IRQPeer())
+cpu.r[7], cpu.f = 0x35, 0xa5
+sp = cpu.sp
+cpu.push(0x7000)
+cpu.run(0x38, 0x7000, limit=100)
+assert cpu.sp == sp and (cpu.r[7], cpu.f) == (0x35, 0xa5)
+assert [(op, port) for _, op, port, _ in cpu.events] == [(0xdb, 0xfa)]
 # mainの通信部分だけを使う。別担当のmain生成器・BASICには依存しない。
 source = (repo / 'src/l3_main/main_sub_read.asm').read_text()
 primitives = source[source.index('MAIN_SUB_WAIT_SET:'):source.index('; PAIR陰性対照用。')]
@@ -66,9 +83,9 @@ fault_source = original.replace(site,
     '    a.label("_req09_no_fault")\n    a.jr_z("_general_range_send")')
 # この検査は起動応答を使わない。故障版だけ通常の復帰経路を通し、
 # 未使用の起動応答フラグ初期化を省いて故障注入と配置を窓内に収める。
-compact_site = '                           or inject_m6ib_b5 or compact_test_build\n'
+compact_site = '                           or inject_m6ie_nops_only or compact_test_build\n'
 assert fault_source.count(compact_site) == 1
-fault_source = fault_source.replace(compact_site, '                           or inject_m6ib_b5\n')
+fault_source = fault_source.replace(compact_site, '                           or inject_m6ie_nops_only\n')
 clear_site = ('        a.ld_mem_a(ROUND0_RESPONSE_PENDING)\n'
               '        a.ld_mem_a(EXCHANGE3_RESPONSE_PENDING)\n')
 assert fault_source.count(clear_site) == 1

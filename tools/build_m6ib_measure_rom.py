@@ -39,7 +39,7 @@ def rom_set_sha256(outdir: pathlib.Path) -> str:
 
 def sizes_valid(outdir: pathlib.Path) -> bool:
     """ROM集合と各ファイル長を、成果物そのものから検査する。"""
-    actual = {path.name for path in outdir.iterdir() if path.is_file()}
+    actual = {path.name for path in outdir.glob('*.ROM') if path.is_file()}
     return actual == set(EXPECTED_SIZES) and all(
         (outdir / name).stat().st_size == expected
         for name, expected in EXPECTED_SIZES.items()

@@ -8,6 +8,8 @@ root=$(pwd)
 fixture="$root/tmp/impl4-work/t10-motor-fixture"
 mkdir -p "$fixture/project" "$root/tmp/t10-work/selftest"
 cp -R src tools "$fixture/project/"
+mkdir -p "$fixture/project/docs/spec"
+cp docs/spec/main-rom-entry.md "$fixture/project/docs/spec/"
 ln -sfn "$root/../vendor" "$fixture/vendor"
 python3 - "$fixture/project" <<'PY'
 from pathlib import Path
