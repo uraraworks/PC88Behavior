@@ -3185,10 +3185,14 @@ def write_public_entries(outdir, asm):
                                            text=True, stderr=subprocess.DEVNULL).strip()
     except (OSError, subprocess.CalledProcessError):
         revision = 'unknown'
+    relay_sources = [[memmap.CONSTANTS[name], memmap.CONSTANTS[name] + size]
+                     for name, size in (('MM_N_ROM_CALL', 31), ('MM_N_PROBE', 15))]
     (outdir / 'N88.entries.json').write_text(json.dumps({
-        'version': 1, 'source': f'PC88Behavior {revision}', 'main': sorted(entries)
+        'version': 1, 'source': f'PC88Behavior {revision}', 'main': sorted(entries),
+        'relay_sources': relay_sources
     }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    text = '| 番地 | 根拠・注記 |\n|---|---|\n'
+    text = '中継元: MM_N_ROM_CALL（31バイト）と MM_N_PROBE（15バイト）は互換ROMのRAM中継スタブ。\n\n'
+    text += '| 番地 | 根拠・注記 |\n|---|---|\n'
     for addr, reason in sorted(entries.items()):
         if addr in (0x3DED, 0x11DF, 0x39CE):
             reason += '（固定入口未実装、仕様1.5節）'

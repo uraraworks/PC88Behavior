@@ -7,7 +7,16 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import memmap
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_relay_sources(data):
+    expected = [[memmap.CONSTANTS[name], memmap.CONSTANTS[name] + size]
+                for name, size in (("MM_N_ROM_CALL", 31), ("MM_N_PROBE", 15))]
+    assert data.get("relay_sources") == expected
 
 
 def run():
@@ -26,6 +35,16 @@ def run():
         for name in roms:
             assert (generated / name).read_bytes() == (baseline / name).read_bytes(), name
         data = json.loads((generated / 'N88.entries.json').read_text(encoding='utf-8'))
+        check_relay_sources(data)
+        for bad in ({}, {'relay_sources': [r[:] for r in data['relay_sources']]}):
+            if bad:
+                bad['relay_sources'][0][1] += 1
+            try:
+                check_relay_sources(bad)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError('中継元の故障を検出できない')
         addresses = data['main']
         assert data['version'] == 1 and data['source'].startswith('PC88Behavior ')
         assert addresses == sorted(set(addresses))
