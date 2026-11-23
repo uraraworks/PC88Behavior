@@ -41,6 +41,10 @@
 > [CLAUDE.md](CLAUDE.md) (the clean-room rules, enforced by the permission settings in
 > `.claude/settings.json` and checked by `tools/check_cleanroom.sh`).
 >
+> **Deliverable:** this ROM is built into **WebQ88**, a browser-based PC-8801 emulator that
+> runs without any official ROM. Try it at <https://uraraworks.github.io/WebQ88/>
+> (source: <https://github.com/uraraworks/WebQ88>).
+>
 > **Before opening an Issue or PR, please read [CONTRIBUTING.md](CONTRIBUTING.md)** —
 > it explains what information we can and cannot accept.
 
@@ -57,6 +61,14 @@ PC-8801 の ROM の**代替**を、公式 ROM のコードを**一切読まず�
 
 PC-88 は ROM が機械の本体で、抜くとディスクを読むコードすら無くなります。
 だから ROM 無しでこの機械を動かすには、ROM を作るしかありません。
+
+## 成果物：Web版 PC-88 エミュレータ WebQ88
+
+この互換 ROM を内蔵した Web 版 PC-8801 エミュレータ **WebQ88** を公開しています。
+公式 ROM は不要で、ブラウザで開くだけで動かせます。
+
+- 公開ページ: <https://uraraworks.github.io/WebQ88/>
+- リポジトリ: <https://github.com/uraraworks/WebQ88>
 
 ## このリポジトリに入っていないもの
 
