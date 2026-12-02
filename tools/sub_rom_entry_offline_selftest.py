@@ -195,23 +195,89 @@ def check_read_retry(rom, labels):
             assert cpu.r[7] == 0
 
 
-def check_request_return(rom, labels, offset=0):
+def check_request_return(rom, labels, offset=0, entry=0xC1):
     # JP/CALLのいずれも呼出し元のスタックを破棄して要求待ちへ入る。
     # 活性フラグが立った場合もSP復帰を検証する。次要求は別途未検証。
     for active in (0, 1):
         for mode in ('JP', 'CALL'):
             cpu = CPU(rom, Peer())
             cpu.mem[sub.ENTRY_REQUEST_ACTIVE] = active
-            cpu.sp = 0x7FFE
-            cpu.mem[0x7100:0x7103] = bytes((0xC3 if mode == 'JP' else 0xCD, 0xC1 + offset, 0))
+            cpu.sp = 0x7FF0  # 呼出し前からSPを崩し、JPでも再設定を検証する
+            cpu.mem[0x7100:0x7103] = bytes((0xC3 if mode == 'JP' else 0xCD, entry + offset, 0))
             cpu.run(0x7100, labels['_request_wait_atn'])
             assert cpu.sp == sub.STACK
+
+
+def check_result(rom, entry):
+    # 正常・ヘッド1・ST0/ST1/ST2の異常を、MSR→FBの順序まで照合する。
+    for result in ((0, 0, 0, 1, 0, 1, 1), (4, 0, 0, 1, 1, 16, 1),
+                   (0x40, 0, 0, 2, 0, 3, 1), (0, 0x80, 0, 3, 1, 4, 1),
+                   (0, 0, 0x20, 4, 0, 5, 1)):
+        peer = FDC()
+        peer.results.extend(result)
+        cpu = CPU(rom, peer)
+        cpu.put_pair(0, 0xA5C3); cpu.put_pair(2, 0x235A); cpu.put_pair(4, 0x6543)
+        cpu.mem[0x7F0C:0x7F15] = bytes([0xCC]) * 9
+        cpu.push(0x7000)
+        cpu.run(entry, 0x7000)
+        assert bytes(cpu.mem[0x7F0D:0x7F14]) == bytes(result)
+        assert cpu.mem[0x7F0C] == cpu.mem[0x7F14] == 0xCC
+        value = (result[0] & 0xC0) | result[1] | result[2]
+        assert cpu.r[7] == value and bool(cpu.f & 1) == bool(value)
+        expected_f = ((value & 0xA8) | (4 if value.bit_count() % 2 == 0 else 0)
+                      | (0x50 if not value else 1))
+        assert cpu.f == expected_f
+        assert (cpu.pair(0), cpu.pair(2), cpu.pair(4), cpu.sp) == (
+            0xA5C3, 0x235A, 0x6543, 0x7FFE)
+        assert not peer.results and not cpu.outputs
+        assert [e[1:] for e in cpu.events] == [
+            event for value in result for event in ((0xDB, 0xFA, 0xC0), (0xDB, 0xFB, value))]
+
+
+def check_unit_head(rom):
+    for c in range(256):
+        for d in range(256):
+            cpu = invoke(rom, 0x40E, bc=0xA500 | c, de=d << 8 | 0x5A,
+                         flags=(c ^ d))
+            assert cpu.r[7] == ((d & 1) << 2) | (c & 3), (c, d, cpu.r[7])
+            assert (cpu.pair(0), cpu.pair(2), cpu.pair(4)) == (
+                0xA500 | c, d << 8 | 0x5A, 0x6543)
+            assert not cpu.events
+
+
+def check_window_lengths(rom, labels):
+    # 確定長0は未観測種として常にNZ。表を直接比較する圧縮の境界を検査。
+    lengths = {2: 5, 6: 1, 7: 1, 0x0B: 5, 0x0D: 4, 0x0E: 7,
+               0x11: 5, 0x12: 1, 0x14: 2, 0x17: 2}
+    for head in range(0x18):
+        for pos in range(256):
+            cpu = CPU(rom)
+            cpu.mem[sub.WINDOW_RUN_HEAD] = head
+            cpu.mem[sub.WINDOW_RUN_POS] = pos
+            cpu.push(0x7000)
+            cpu.run(labels['WINDOW_RUN_COMPLETE'], 0x7000)
+            assert bool(cpu.f & 0x40) == (head in lengths and pos == lengths[head])
+            assert cpu.sp == 0x7FFE and not cpu.events
 
 
 def main():
     rom, used = sub.build()
     labels = sub._LAST_ASM.labels
     check_request_return(rom, labels)
+    check_request_return(rom, labels, entry=0x2A)
+    check_unit_head(rom)
+    check_window_lengths(rom, labels)
+    # 装置バイトのヘッド位置をbit2からbit3へずらす故障。
+    broken = bytearray(rom)
+    site = labels['ENTRY_UNIT_HEAD'] + 6
+    assert broken[site:site + 2] == bytes((0xF6, 4))
+    broken[site + 1] = 8
+    try:
+        check_unit_head(broken)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('040Eのヘッドビットずれを検出できない')
     # 入口+1で公開復帰を飛ばしても、SPの再設定が失われることを検出する。
     try:
         check_request_return(rom, labels, offset=1)
@@ -264,14 +330,8 @@ def main():
     assert invoke(rom, 0x35B, flags=1).f == 0x44
     cpu = invoke(rom, 0x35C, flags=1)
     assert cpu.f != 0x44, '035Bの入口+1故障を検出できない'
-    for result, af in (((0, 0, 0, 1, 0, 1, 1), (0, 0x54)),
-                       ((0x40, 0, 0, 1, 0, 1, 1), (0x40, 0x01))):
-        peer = FDC()
-        peer.results.extend(result)
-        cpu = invoke(rom, 0x263, peer=peer)
-        assert bytes(cpu.mem[0x7F0D:0x7F14]) == bytes(result)
-        assert (cpu.r[7], cpu.f) == af
-        assert (cpu.pair(0), cpu.pair(2), cpu.pair(4)) == (0xA500, 0x235A, 0x6543)
+    for entry in (0x45, 0x263):
+        check_result(rom, entry)
     for track in (1, 2, 0x25):
         peer = FDC()
         cpu = CPU(rom, peer)
@@ -285,7 +345,7 @@ def main():
         assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
                                  [0x46, (track & 1) * 4, track >> 1,
                                   track & 1, 3, 1, 16, 14, 255]]
-    print(f'PASS: 既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
+    print(f'PASS: 002A復帰・040E全65536組/故障検出・0045結果7バイト・既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
 
 
 if __name__ == '__main__':

@@ -84,7 +84,7 @@ class CPU:
             return 6
         if op & 0xC6 == 4:
             return 11 if (op >> 3) & 7 == 6 else 4
-        if op in (0x12, 0x1A, 0xB6):
+        if op in (0x12, 0x1A, 0xB6, 0xBE):
             return 7
         if op in (0x22, 0x2A):
             return 16
@@ -108,7 +108,7 @@ class CPU:
             return 13 if self.r[0] != 1 else 8
         if op in (0x18, 0x20, 0x28, 0x30, 0x38):
             return 12 if op == 0x18 or self.cond((op >> 3) & 3) else 7
-        if op in (0xC0, 0xC8):
+        if op in (0xC0, 0xC8, 0xD0, 0xD8):
             return 11 if self.cond((op >> 3) & 3) else 5
         if op & 0xC7 == 0xC7:
             return 11
@@ -205,7 +205,7 @@ class CPU:
                 self.r[7], self.f = (255, 0xBB) if carry else (0, 0x42)
             elif op == 0x37:  # SCF
                 self.f = (self.f & 0xC4) | (self.r[7] & 0x28) | 1
-            elif op in (0xFE, 0xB8, 0xBA, 0xBB, 0xBC):
+            elif op in (0xFE, 0xB8, 0xBA, 0xBB, 0xBC, 0xBE):
                 n, a = self.byte() if op == 0xFE else self.get(op & 7), self.r[7]
                 result = (a - n) & 255
                 self.f = ((result & 0x80) | (n & 0x28) | 2
@@ -225,6 +225,13 @@ class CPU:
                     old, saved_a = self.r[0], self.r[7]
                     self.logic(old >> 1, old & 1)
                     self.r[0], self.r[7] = old >> 1, saved_a
+                    continue
+                if 0x40 <= ext < 0x80:  # BIT b,r（レジスタとAは保存）
+                    bit = 1 << ((ext >> 3) & 7)
+                    value = self.get(ext & 7)
+                    self.f = ((self.f & 1) | 0x10 | (value & 0x28)
+                              | (0x44 if not value & bit else 0)
+                              | (0x80 if bit == 0x80 and value & bit else 0))
                     continue
                 assert 0x80 <= ext <= 0xFF, (pc, ext)
                 bit = 1 << ((ext >> 3) & 7)
@@ -263,7 +270,7 @@ class CPU:
                 delta = self.byte()
                 if op == 0x18 or self.cond((op >> 3) & 3):
                     self.pc = (self.pc + (delta if delta < 128 else delta - 256)) & 65535
-            elif op in (0xC9, 0xC0, 0xC8):
+            elif op in (0xC9, 0xC0, 0xC8, 0xD0, 0xD8):
                 if op == 0xC9 or self.cond((op >> 3) & 3):
                     self.pc = self.pop()
             elif op & 0xC7 == 0xC7:
@@ -445,8 +452,13 @@ def check_build_variants():
         for addr, target in sub.PINNED_ENTRIES.items():
             if isinstance(target, str) and target != 'INLINE_FDC_READ':
                 if labels[target] != addr:
-                    assert rom[addr] == 0xC3
-                    assert int.from_bytes(rom[addr + 1:addr + 3], 'little') == labels[target]
+                    if addr == 0x28:
+                        assert rom[addr] == 0x18
+                        delta = int.from_bytes(rom[addr + 1:addr + 2], 'little', signed=True)
+                        assert addr + 2 + delta == labels[target]
+                    else:
+                        assert rom[addr] == 0xC3
+                        assert int.from_bytes(rom[addr + 1:addr + 3], 'little') == labels[target]
         assert rom[0x2DB:0x2DD] == bytes((0xD6, 0x07))
 
 

@@ -2,7 +2,7 @@
 """
 make_subrom.py — L3 サービスルーチン（自作サブROM / DISK.ROM 相当）を組み立てる
 
-根拠は `docs/spec/l3-subrom.md` と `docs/spec/sub-rom-entry.md`（第8版）である。公式 ROM も
+根拠は `docs/spec/l3-subrom.md` と `docs/spec/sub-rom-entry.md`（第10版）である。公式 ROM も
 公式ディスクの内容も一度も参照していない。
 
   なぜ Python でバイト列を組むのか: `src/l1_ipl/make_ipl_rom.py`（M4）と
@@ -620,6 +620,7 @@ class Asm:
     # ---- 命令 ----
     def ex_sp_hl(self): self.db(0xE3)
     def ld_e_hl(self): self.db(0x5E)
+    def bit0_d(self): self.db(0xCB, 0x42)
     def bit6_e(self): self.db(0xCB, 0x73)
     def res6_e(self): self.db(0xCB, 0xB3)
     def res7_e(self): self.db(0xCB, 0xBB)
@@ -707,6 +708,7 @@ class Asm:
     def dec_l(self):       self.db(0x2D)         # DEC L
     def scf(self):         self.db(0x37)         # SCF
     def ret_z(self):       self.db(0xC8)         # RET Z
+    def ret_c(self): self.db(0xD8)
     def ret_nz(self):      self.db(0xC0)         # RET NZ
     def ld_d_n(self, n):   self.db(0x16, n)      # LD D,n
     def add_hl_de(self):   self.db(0x19)         # ADD HL,DE
@@ -779,6 +781,7 @@ class Asm:
 _ASM_TEMPLATES = {
     "ex_sp_hl": lambda: "EX (SP),HL",
     "ld_e_hl": lambda: "LD E,(HL)",
+    "bit0_d": lambda: "BIT 0,D",
     "bit6_e": lambda: "BIT 6,E",
     "res6_e": lambda: "RES 6,E",
     "res7_e": lambda: "RES 7,E",
@@ -800,6 +803,7 @@ _ASM_TEMPLATES = {
     "dec_bc": lambda: "DEC BC",
     "or_c": lambda: "OR C",
     "ex_de_hl": lambda: "EX DE,HL",
+    "ret_c": lambda: "RET C",
     "ret_nz": lambda: "RET NZ",
     "nop": lambda: "NOP",
     "inc_hl": lambda: "INC HL",
@@ -2309,14 +2313,12 @@ def build_subrom(break_write_ack=False,
     a.ld_hl("_window_run_lengths")
     a.add_hl_de()
     a.ld_a_hl()
-    a.or_a()
-    a.jr_nz("_window_run_known")
-    a.inc_a()                          # 未観測種はNZで返す
-    a.ret()
+    a.cp_n(1)                         # 未観測種(0)はCy=1・NZで返す
+    a.ret_c()
     a.label("_window_run_known")
-    a.ld_b_a()
+    # HLは確定長の表を指す。呼出し側はBを参照しないので直接比較する。
     a.ld_a_mem(WINDOW_RUN_POS)
-    a.cp_b()
+    a.cp_hl()
     a.ret()
     a.label("_window_run_lengths")
     for _head in range(0x18):
@@ -3002,9 +3004,7 @@ def build_subrom(break_write_ack=False,
     # 第227版容量圧縮: SEND待ちの同一判定を通常経路と共有する。
     a.jr_nz("_idle_dispatch_send_check")
     a.label("_idle_dispatch_generic")
-    a.ld_a_b()
-    a.and_a(FE_BIT_IDLE_RECV)        # bit3=1なら確定済みのRECV分岐
-    a.jr_nz("RECV_DISPATCH")
+    # 同じBのbit3は上で既に0と確認済み。再判定では受信へ分岐しない。
     a.label("_idle_dispatch_send_check")
     a.ld_a_b()
     a.and_a(FE_BIT_IDLE_SEND)        # bit1=1なら未確定のSEND分岐(判定方式のみビット化)
@@ -3923,10 +3923,14 @@ def build_subrom(break_write_ack=False,
 
 
 def emit_result_entries(a):
-    """sub-rom-entry 第8版。0263/06A6は従来どおりIFF/IMを変更しない。"""
+    """sub-rom-entry 第10版。0263/06A6は従来どおりIFF/IMを変更しない。"""
     # B123: 02D5..02DAの6Bに退避と本体へのJPを直置きする。
     # 07D6のF8/SEEK/SENSE、要求02の座標変換とREADを共有する。
     # HLは全calleeが保存する。読み数をCへ退避してからBをシリンダに使う。
+    # 第10版: FDC装置バイト。AF以外に触れず、C/Dの不要ビットを除く。
+    a.label("ENTRY_UNIT_HEAD")
+    a.ld_a_c(); a.and_a(3); a.bit0_d(); a.ret_z(); a.or_n(4); a.ret()
+
     a.label("ENTRY_READ_MULTI")
     a.push_de(); a.push_bc(); a.ld_a_e()
     a.jp("_entry_read_multi_body")
@@ -3988,15 +3992,15 @@ def emit_result_entries(a):
     return a
 
 
-# 公開入口と内部RST（sub-rom-entry 第5版）。
+# 公開入口と内部RST（sub-rom-entry 第10版）。
 PINNED_ENTRIES = {
     0x0008: "FDC_BEGIN", 0x0010: "RECV_BYTE", 0x0018: "SEND_BYTE",
-    0x0020: "FDC_OUT", 0x0028: "FDC_IN", 0x0030: "STATE_ACCESS",
-    0x0038: "IRQ_HANDLER", 0x00C1: "SUB_REQUEST_PUBLIC_RETURN",
+    0x0020: "FDC_OUT", 0x0028: "FDC_IN", 0x002A: "SUB_REQUEST_PUBLIC_RETURN", 0x0030: "STATE_ACCESS",
+    0x0038: "IRQ_HANDLER", 0x0045: "ENTRY_FDC_RESULT", 0x00C1: "SUB_REQUEST_PUBLIC_RETURN",
     0x00ED: "ENTRY_REQUEST", 0x0263: "ENTRY_FDC_RESULT", 0x029A: "INLINE_FDC_READ", 0x02A4: None, 0x02A7: "FDC_OUT",
     0x02D5: "ENTRY_READ_MULTI", 0x077B: "ENTRY_SEND_PAIR",
     0x02B4: "ENTRY_CALCULATE", 0x035B: "ENTRY_F7",
-    0x048F: "ENTRY_READ", 0x06A6: "ENTRY_RECV_FOUR", 0x07D6: "ENTRY_SEEK",
+    0x040E: "ENTRY_UNIT_HEAD", 0x048F: "ENTRY_READ", 0x06A6: "ENTRY_RECV_FOUR", 0x07D6: "ENTRY_SEEK",
 }
 
 
@@ -4112,11 +4116,11 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     if "_exchange14_bulk_check" in a.labels:
         atomic_sizes[a.labels["_exchange14_bulk_check"]] = 12
     # RSTの後ろの5バイトへ、他からのフォールスルーが無い小ルーチンを収める。
-    # _window_run_known は直前がRETで、条件分岐からのみ到達する。
+    # IRQはRETI込み6B。003E..0044へ7Bの待ちを置き、0045を空ける。
     packed = {}
     for name, slot, end in (("F8_CONTROL", 0x23, "STATE_ACCESS"),
                             ("ENTRY_REQUEST_RETURN", 0x33, "ENTRY_SEEK"),
-                            ("_window_run_known", 0x2B, "_window_run_lengths"),
+                            ("WAIT_FE_SEND_ACK_DONE", 0x3E, "WAIT_FE_SEND_STATUS_CLEAR"),
                             ("FDC_TIMEOUT_MARK", 0x0B, "RECV_WORD_BE"),
                             ("RECV_WORD_BE", 0x13, "FDC_READ_SECTOR"),
                             ("FDC_OUT_THEN_N1", 0x1B, "_exchange14_bulk_check"
@@ -4125,7 +4129,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                              else "_general_range_send")):
         lo, hi = a.labels[name], a.labels[end]
         group = [r for r in records if lo <= r[0] < hi]
-        if sum(len(r[4]) for r in group) <= 5:
+        if sum(len(r[4]) for r in group) <= (7 if slot == 0x3E else 5):
             packed[slot] = group
             records = [r for r in records if not lo <= r[0] < hi]
     # 近距離の絶対分岐を相対化し、配置後に届かないものだけ再昇格する。
@@ -4144,7 +4148,8 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     movable = []
     # 第238版: 独立した送信・256バイト読取りも固定入口前の空白へ収める。
     # 第244版: 表・複数READ本体・FDC待ち・バルク開始の独立片を空白へ置く。
-    for start, end in (("_window_run_lengths", "_general_load_run"),
+    for start, end in (("_general_read_request", "ENTRY_READ"),
+                       ("_window_run_lengths", "_general_load_run"),
                        ("_entry_read_multi_body", "ENTRY_SEND_PAIR"),
                        ("FDC_WAIT", "FDC_SENSE_INT"),
                        ("BULK_SEND_BEGIN", "BULK_SEND_CONST"),
@@ -4173,15 +4178,15 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
             continue
         lo, hi = a.labels[start], a.labels[end] if end else len(a.code)
         group = [r for r in records if lo <= r[0] < hi]
-        movable.append(group)
+        if group:
+            movable.append(group)
         records = [r for r in records if not lo <= r[0] < hi]
     if "_exchange14_bulk_check" in a.labels:
         lo = a.labels["_exchange14_bulk_check"]
         movable.append([r for r in records if lo <= r[0] < lo + 12])
         records = [r for r in records if not lo <= r[0] < lo + 12]
     if extra_hole_candidates:
-        for start, end in (("FDC_IN", "WAIT_FE_RECV_DATA_READY"),
-                           ("WINDOW_RUN_COMPLETE", "_window_run_known")):
+        for start, end in (("WINDOW_RUN_COMPLETE", "_window_run_lengths"),):
             lo, hi = a.labels[start], a.labels[end]
             movable.append([r for r in records if lo <= r[0] < hi])
             records = [r for r in records if not lo <= r[0] < hi]
@@ -4189,7 +4194,8 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # 送受信・状態・FDCのRST中継は残す。割込み本体だけは0038へ直置きする。
     # 通常送出の時刻はsubrom_atn_selftestの全I/O照合で固定する。
     inline_groups = {}
-    for start, end in (("ENTRY_READ_MULTI", "_entry_read_multi_body"),
+    for start, end in (("ENTRY_UNIT_HEAD", "ENTRY_READ_MULTI"),
+                       ("ENTRY_READ_MULTI", "_entry_read_multi_body"),
                        ("ENTRY_SEND_PAIR", "ENTRY_FDC_RESULT"),
                        ("ENTRY_FDC_RESULT", "ENTRY_RECV_FOUR"),
                        ("ENTRY_F7", "ENTRY_REQUEST"),
@@ -4211,6 +4217,45 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 if not candidate:
                     movable.remove(candidate)
         inline_groups[start] = sorted(group, key=lambda r: r[0])
+    # B132: RET/JPで閉じた独立片だけを並べ替え、固定入口前の空白と
+    # 長距離分岐を減らす。受信・通常送出の保護区間内の命令順は保つ。
+    # RECALIBRATEの直後をSENSE INTにし、後段で末尾分岐を取り除く。
+    ordered = []
+    selected = []
+    for start, end in (
+            ("_recv_dispatch_write_stream", "_bulk_read_do"),
+            ("FDC_SENSE_DRIVE_STATUS", "FDC_SEEK"),
+            ("RESET_HDR_RUN", "ACTIVATE_SECTOR_RESPONSE"),
+            ("_read_request_decode", "_recv_dispatch_write_stream"),
+            ("_bulk_read_do", "_bulk_read_entry_0"),
+            ("FDC_READ_SECTORS", "FDC_OUT_EOT_GPL_DTL"),
+            ("WINDOW_RUN_COMPLETE", "_window_run_lengths"),
+            ("FDC_OUT_EOT_GPL_DTL", "RESET_HDR_RUN"),
+            ("FDC_RECALIBRATE", "FDC_SENSE_DRIVE_STATUS"),
+            ("FDC_SENSE_INT", "FDC_RECALIBRATE"),
+            ("FDC_SEEK", "_seek_sense_f7_shared"),
+            ("_observed_request_table", "MAIN_LOOP"),
+            ("HDR_STORE_AND_CHECK", "ENTRY_F7"),
+            ("_bulk_read_entry_0", "FDC_READ_SECTORS"),
+            ("_general_load_run", "_general_transfer_end"),
+            ("FDC_WRITE_SECTOR", "WINDOW_RUN_COMPLETE"),
+    ):
+        if start not in a.labels or end not in a.labels:
+            continue  # 旧ディスパッチ等の故障注入版にはない片
+        lo, hi = a.labels[start], a.labels[end]
+        group = [r for r in records if lo <= r[0] < hi]
+        ordered.extend(group)
+        selected.extend(group)
+    if selected:
+        first = min(records.index(r) for r in selected)
+        records = [r for r in records if r not in selected]
+        records[first:first] = ordered
+    # ラベル付き命令・保護区間は残し、直後の命令への無条件分岐だけ除く。
+    records = [rec for i, rec in enumerate(records)
+               if not (i + 1 < len(records) and rec[0] not in protected
+                       and rec[0] not in a.labels.values()
+                       and rec[5] and rec[4][0] in (0xC3, 0x18)
+                       and a.labels[rec[5][0]] == records[i + 1][0])]
     all_records = (records + [r for group in movable for r in group]
                    + [r for group in inline_groups.values() for r in group])
     widened = set()
@@ -4234,6 +4279,8 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 b.in_port(P_FDC_DATA)
                 b.ret()
                 b.nop()  # 02A4の固定入口まで埋める
+            elif addr == 0x0028:
+                b.jr(target)  # 002Aの公開復帰入口を空ける。到達範囲はresolveで検証。
             elif target is None:
                 b.ld_mem_a(0x7F0C)
             elif (target in inline_groups
@@ -4274,7 +4321,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
             else:
                 b._note_suppress += 1; b.db(*raw); b._note_suppress -= 1
                 b._emit_asm.append((kind, b.pc-len(raw), len(raw), text))
-        while min(pending) < 0x40:
+        while min(pending) < 0x48:
             addr = min(pending)
             while b.pc < addr:
                 b.data(0); padding += 1
@@ -4306,7 +4353,13 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 text = text.replace("JR ", "JP ", 1)
             # 隣接02A4/02A7も一緒に跨ぐ。復帰先は入口直後。
             required = atomic_sizes.get(pc, len(raw))
-            while pending and b.pc + required > min(pending) - 2:
+            # 終端命令は固定入口の直前まで置ける。次の命令からは
+            # フォールスルーしないので、入口を避けるJRの予約は不要。
+            ends_here = (text in ("RET", "RETI", "JP (HL)")
+                         or str(text).endswith("\n    RET")
+                         or (str(text).startswith(("JP ", "JR ")) and "," not in text))
+            reserve = 0 if ends_here else 2
+            while pending and b.pc + required > min(pending) - reserve:
                 addr = min(pending)
                 skip = f"_pin_skip_{addr:04x}"
                 # RET/無条件JPの後ろは実行が流れ込まないため、入口を
@@ -4315,7 +4368,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 # 見る。同じ命令の前で複数入口を跨ぐ場合も判定を維持する。
                 terminal = (previous_main_text in ("RET", "RETI", "JP (HL)")
                             or str(previous_main_text).endswith("\n    RET")
-                            or (str(previous_main_text).startswith("JP ")
+                            or (str(previous_main_text).startswith(("JP ", "JR "))
                                 and "," not in previous_main_text))
                 if not terminal:
                     b.jr(skip)

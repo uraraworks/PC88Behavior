@@ -271,12 +271,20 @@ def main(fault=None):
             assert cpu.min_sp >= sub.STACK - sub.STACK_REQUIRED
             assert cpu.mem[sub.WINDOW_RUN_POS] == 0
             assert cpu.mem[sub.SECTOR_READY] == cpu.mem[sub.RESP_ACTIVE] == 0
-            # 第245版の変更前ソースで記録。全IN/OUTの時刻・値・順序。
+            # B132: 配置変更前の自作ROMと全I/Oの値・順序が同じことを固定。
+            # 0028のJP→JR、入口回避の移動、確定長比較の短縮で時刻は変わる。
+            # WRITE全体は旧基準より1467T増。通常送出の時刻基準は変更しない。
+            io_digest = {
+                0: '8a2f8504368a56db903f822e7750cd674f89b1cc88525d7740e774980224ceac',
+                1: 'be3e6db290dffbd53f155ae179e4bb325dd2d914dd8b845d7cbefece37fdd402',
+            }[drive]
+            assert hashlib.sha256(json.dumps([e[1:] for e in cpu.events]).encode()).hexdigest() == io_digest
+            # 新配置の全I/O時刻も固定し、後段の遅延故障検査を維持する。
             total, digest = {
-                (0, 0): (253969, 'e4dd60781743ffe4b4003f2058bddd126ba4ece1f91965f4de7e7414f03d9664'),
-                (0, 6): (253965, '95ecd552f87a7854855ae5dc65e61eb10020d5677c1453afea3883a7f29f35ac'),
-                (1, 1): (253969, '44b2497704ee7feb3120e231daf0824170cc95e04c937f25b4e4259498d15abd'),
-                (1, 6): (253965, 'c89542b10cff757fc5465a60b966e5983a552ce8c147f825519cbc16f496dcf5'),
+                (0, 0): (255436, '0c6489d8e46b192bb2021a36bd3c0aecaea3fa1cbfc80718f5502fd16c71bc7e'),
+                (0, 6): (255432, '6dd9596a99a36c7e39caffbadea19bce58be6374244483e03a7e07f3f39f6d0b'),
+                (1, 1): (255436, '77ee1850aaeb00f5b006b091b977caed6bcb147359fcbda053ff9a1b1938e830'),
+                (1, 6): (255432, 'b8af6efeb7b9240fe603b0e0fed20d160b0ac0fdebf1e8dc5bb8847d97f24549'),
             }[drive, previous]
             assert cpu.tstates == total
             assert hashlib.sha256(json.dumps(cpu.events).encode()).hexdigest() == digest
