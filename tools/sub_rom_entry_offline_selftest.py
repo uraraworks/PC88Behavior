@@ -43,14 +43,18 @@ class FDC:
         assert port == 0xFB, (port, value)
         self.pending.append(value)
         command = self.pending[0]
-        count = {0x0F: 3, 0x08: 1, 0x04: 2, 0x46: 9}[command]
+        count = {0x03: 3, 0x07: 2, 0x0F: 3, 0x08: 1, 0x04: 2, 0x46: 9}[command]
         if len(self.pending) != count:
             return
         packet = self.pending
         self.commands.append(packet)
         self.pending = []
         assert not self.results and not self.data
-        if command == 0x0F:
+        if command == 0x03:
+            pass
+        elif command == 0x07:
+            self.cylinder = 0
+        elif command == 0x0F:
             self.cylinder = packet[2]
         elif command == 0x08:
             self.results.extend((0x20, self.cylinder))
@@ -247,7 +251,7 @@ def check_unit_head(rom):
 
 def check_window_lengths(rom, labels):
     # 確定長0は未観測種として常にNZ。表を直接比較する圧縮の境界を検査。
-    lengths = {2: 5, 6: 1, 7: 1, 0x0B: 5, 0x0D: 4, 0x0E: 7,
+    lengths = {0: 1, 3: 1, 2: 5, 6: 1, 7: 1, 0x0B: 5, 0x0D: 4, 0x0E: 7,
                0x11: 5, 0x12: 1, 0x14: 2, 0x17: 2}
     for head in range(0x18):
         for pos in range(256):
@@ -258,6 +262,142 @@ def check_window_lengths(rom, labels):
             cpu.run(labels['WINDOW_RUN_COMPLETE'], 0x7000)
             assert bool(cpu.f & 0x40) == (head in lengths and pos == lengths[head])
             assert cpu.sp == 0x7FFE and not cpu.events
+
+
+class RequestPeer:
+    """1バイトSENDの各DAV立上りとFD書込みを別々に数える相手。"""
+    def __init__(self, request, fdc=None, delay=0):
+        self.request = deque(request)
+        self.fdc = fdc or FDC()
+        self.fe = 8
+        self.data = []
+        self.handshakes = 0
+        self.completed = 0
+        self.delay = delay
+        self.polls = 0
+
+    def read(self, port):
+        if port == 0xFC:
+            assert self.request, '要求外の受信'
+            return self.request.popleft()
+        if port == 0xFE:
+            if not self.fe:
+                self.polls += 1
+                if self.polls > self.delay:
+                    self.fe = 2
+            return self.fe
+        return self.fdc.read(port)
+
+    def write(self, port, value):
+        if port == 0xFD:
+            self.data.append(value)
+        elif port == 0xFF:
+            if value == 0x0B:
+                self.fe = 9
+            elif value == 0x0D:
+                self.fe = 8
+            elif value == 0x0C:
+                self.fe = 8 if self.request else 2
+            elif value == 9:
+                self.handshakes += 1
+                assert len(self.data) == self.handshakes, 'DAVあたりのFD書込み数'
+                self.fe = 4
+            elif value == 8:
+                assert len(self.data) == self.handshakes, 'ACK後の余分なFD書込み'
+                self.completed += 1
+                self.fe, self.polls = 0, 0
+        else:
+            self.fdc.write(port, value)
+
+
+def check_initialize_and_send(rom, labels):
+    expected_init = [[3, 0xDF, 2]]
+    for drive in (0, 1):
+        expected_init += [[7, drive], [8], [15, drive, 0], [8], [7, drive], [8]]
+    expected_init += [[7, 2], [8]]
+    # 起動入口も同じ初期化を呼び、PIOの起動交換は一度だけ。
+    boot_peer = RequestPeer([0])
+    boot = CPU(rom, boot_peer)
+    boot.run(labels['BOOT_HANDSHAKE'], labels['MAIN_LOOP'])
+    assert boot_peer.fdc.commands == expected_init and not boot_peer.data
+    boot_fdc = [e[1:] for e in boot.events if e[2] in (0xFA, 0xFB)]
+    for count in (1, 2, 7, 16):
+        for delay in (0, 7):
+            peer = RequestPeer([0])
+            cpu = CPU(rom, peer)
+            cpu.run(labels['RECV_DISPATCH'], labels['_request_wait_atn'])
+            assert not peer.request and not peer.data
+            assert peer.fdc.commands == expected_init
+            assert [e[1:] for e in cpu.events if e[2] in (0xFA, 0xFB)] == boot_fdc
+            assert cpu.sp == sub.STACK
+            # 同じRAM/CPUを使い、00後の17、0D、002A復帰、02、03を実行する。
+            peer = RequestPeer([0x17, 1])
+            cpu.io = peer
+            cpu.run(labels['_request_wait_atn'], labels['IDLE_DISPATCH'])
+            assert not peer.request and not peer.data
+            assert cpu.mem[sub.LOGICAL_TRACK_FLAGS] == 1
+            peer = RequestPeer([0x0D, 0x70, 0])
+            cpu.io = peer
+            cpu.mem[0x7000:0x7003] = bytes((0xC3, 0x2A, 0))
+            cpu.run(labels['RECV_DISPATCH'], 0x7000)
+            assert not peer.request and not peer.data and cpu.sp == 0x8000
+            cpu.run(0x7000, labels['_request_wait_atn'])
+            fdc = FDC(count)
+            fdc.pattern = bytes((i * 37 + (i >> 8) * 19 + count) & 255
+                                for i in range(count * 256))
+            peer = RequestPeer([2, count, 0, 3, 1], fdc)
+            cpu.io = peer
+            cpu.run(labels['_request_wait_atn'], labels['IDLE_DISPATCH'])
+            assert not peer.request and not peer.data
+            assert fdc.commands == [[15, 0, 1], [8], [4, 0],
+                                    [0x46, 4, 1, 1, 1, 1, 16, 14, 255]]
+            buffer = bytes(cpu.mem[sub.SECTOR_BUF:sub.SECTOR_BUF + count * 256])
+            assert buffer == fdc.pattern
+            peer = RequestPeer([3], delay=delay)
+            cpu.io = peer
+            cpu.run(labels['RECV_DISPATCH'], labels['SUB_REQUEST_RETURN'], limit=1000000)
+            assert not peer.request and not peer.fdc.commands
+            assert bytes(peer.data) == buffer
+            assert len(peer.data) == peer.handshakes == peer.completed == count * 256
+            assert cpu.mem[sub.SECTOR_READY] == 0
+            cpu.run(labels['SUB_REQUEST_RETURN'], labels['_request_wait_atn'])
+            # 完送後も無応答要求を受け付け、余分なデータを返さない。
+            peer = RequestPeer([0x17, 0])
+            cpu.io = peer
+            cpu.run(labels['_request_wait_atn'], labels['IDLE_DISPATCH'])
+            assert not peer.request and not peer.data
+            assert cpu.mem[sub.LOGICAL_TRACK_FLAGS] == 0
+    # CALL 00EDからの00/03も呼出元へ戻す。
+    for request in (0, 3):
+        peer = RequestPeer([])
+        peer.fe = 2
+        cpu = CPU(rom, peer)
+        cpu.r[7] = request
+        cpu.mem[sub.READ_END_HI] = (sub.SECTOR_BUF >> 8) + 1
+        cpu.mem[sub.SECTOR_BUF:sub.SECTOR_BUF + 256] = bytes(range(256))
+        cpu.push(0x7000)
+        cpu.run(0xED, 0x7000)
+        assert cpu.sp == sub.STACK and cpu.mem[sub.ENTRY_REQUEST_ACTIVE] == 0
+        assert peer.fdc.commands == (expected_init if request == 0 else [])
+        assert peer.data == ([] if request == 0 else list(range(256)))
+
+
+def check_request_faults(rom, labels):
+    for label, old, new in (('REQUEST_INITIALIZE', 0xCD, 0x00),
+                             ('_general_range_send', 0x7E, 0xAF)):
+        broken = bytearray(rom)
+        site = labels[label]
+        assert broken[site] == old
+        if old == 0xCD:
+            broken[site:site + 3] = bytes(3)  # 00のFDC初期化を飛ばす
+        else:
+            broken[site] = new  # 03が読みバッファでなく0を送る
+        try:
+            check_initialize_and_send(broken, labels)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f'要求の故障を検出できない: {label}')
 
 
 def main():
@@ -293,6 +433,8 @@ def main():
         pass
     else:
         raise AssertionError('00C1の旧復帰経路の故障を検出できない')
+    check_initialize_and_send(rom, labels)
+    check_request_faults(rom, labels)
     check_multi(rom)
     check_pair(rom)
     check_read_retry(rom, labels)
@@ -345,7 +487,7 @@ def main():
         assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
                                  [0x46, (track & 1) * 4, track >> 1,
                                   track & 1, 3, 1, 16, 14, 255]]
-    print(f'PASS: 002A復帰・040E全65536組/故障検出・0045結果7バイト・既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
+    print(f'PASS: 00共通初期化/無応答/後続要求・03単発送信/読込量/故障検出・002A復帰・040E全65536組/故障検出・0045結果7バイト・既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
 
 
 if __name__ == '__main__':

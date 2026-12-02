@@ -115,7 +115,7 @@ class CPU:
         if op == 0xE9:
             return 4
         if op == 0xED:
-            return 14 if self.mem[self.pc] == 0x4D else 8
+            return {0x4D: 14, 0x52: 15}.get(self.mem[self.pc], 8)
         if op in (0xDB, 0xD3, 0x19):
             return 11
         if op in (0, 7, 0x0F, 0x1F, 0xB0, 0xB1, 0xB3, 0xB7,
@@ -280,7 +280,17 @@ class CPU:
                 self.pc = self.pair(4)
             elif op == 0xED:
                 ext = self.byte()
-                if ext == 0x4D:  # RETI（自己検査から明示的に割込みを注入）
+                if ext == 0x52:  # SBC HL,DE（要求09/03の終端比較）
+                    old, n, carry = self.pair(4), self.pair(2), self.f & 1
+                    result = old - n - carry
+                    value = result & 65535
+                    self.put_pair(4, value)
+                    self.f = ((value >> 8 & 0xA8) | 2
+                              | (0x40 if value == 0 else 0)
+                              | (1 if result < 0 else 0)
+                              | (0x10 if (old ^ n ^ value) & 0x1000 else 0)
+                              | (4 if (old ^ n) & (old ^ value) & 0x8000 else 0))
+                elif ext == 0x4D:  # RETI（自己検査から明示的に割込みを注入）
                     self.pc = self.pop()
                 else:
                     assert ext in (0x46, 0x56)  # IM 0/1
@@ -373,17 +383,19 @@ def request12(rom, labels, length, cut=None, delay=0, first_ack=False,
 
 
 def check_normal_timing(rom, labels):
-    # 第242版の自作ROMで固定した、要求12受付後〜完送までの全IN/OUTの
-    # (T数, 命令, ポート, 値)。同じ合成相手・データで、待ちの周期も比較する。
+    # 1.11a実装後の要求12受付後〜完送までの全IN/OUT (T数, 命令, ポート, 値)。
+    # 変更前と値・順序は全件一致。アイドルの冗長状態読取り除去とSEND末尾の
+    # 状態アクセス共有化で時刻だけ変更。遅延0は1組7T短縮、遅延7は待ちの
+    # アイドル反復分も短縮（詳細はsub-rom-entry 1.11a）。
     expected = {
-        (256, 0): (145388, '3362c291de90d379dd6a52b55c3515ad883ea6733f9eb86fc204174fa0d48dff'),
-        (256, 7): (341984, '60c0ac0e7a33cd40e7a52b87aa641ad8fad184f95dc667bdf8fefddf3db48d56'),
-        (512, 0): (289388, '3c0c1fa7a7f93b8bbeb1ec2f4543a5af76805ee6dd91f30b63e514681652cdd4'),
-        (512, 7): (684128, 'c7f292ddac646bbb553fca03c3fe6a503b9c476c6e580b34daa4ef3831ea8c1d'),
-        (1792, 0): (1009388, '9c3b8c577838f12ed88d3c33295b37e80177562640fba5d34b9b810dbdf526d2'),
-        (1792, 7): (2394848, '79211027b778e8f9c6a9126bf0dc8a54daf9854952d90ee186114294582740a6'),
-        (4096, 0): (2305388, '1942eaef2627c3b8c9ff1cce4e20678a1e34475aa7107a2ec59d0bc97bacf01e'),
-        (4096, 7): (5474144, '632be5fd32ff688a56dee1671dfd4b40d627eb91e33ca788c93648baa174294c'),
+        (256, 0): (144492, '5985e6fbe9f8786b15d29d2d42a78be16a331a78c8c9af7ed9cbe3f4ce8dcef9'),
+        (256, 7): (194022, '5adec3065ceb1a1374e9c878bce96779943a2023838ce0e4dcf48c9a5473d96b'),
+        (512, 0): (287596, '82ce88ed1b7458b7521deced052600683c0527225e4bf8a36b9a6ae287624817'),
+        (512, 7): (387046, '4d233349957d09bf9234105df117690f7052a05f291874caf1bf84478a2b6776'),
+        (1792, 0): (1003116, '905cbac9cfc97b6b6ed388218bfd90167285612c02baadb2e09a31a0b1719d6b'),
+        (1792, 7): (1352166, 'd033d6802ea3a1650f07a4df6f3e1362784541a4ef80c0b12334cb941c4b67f4'),
+        (4096, 0): (2291052, '032e14b9c5508148a350a709881aaaf76eed3e786bd24a3423d783cbebd152b1'),
+        (4096, 7): (3089382, '82b4ca62fcdda45ca6f86be4e856ea1e5f2d0173f9940009e815fcb556675001'),
     }
     for (length, delay), (total, digest) in expected.items():
         cpu = request12(rom, labels, length, delay=delay, receive=False)

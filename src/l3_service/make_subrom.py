@@ -987,8 +987,6 @@ BULK_DATA = 0x4400      # 第2〜第5 READを連続保持（末尾0x7400）
 # 第246版・B126追補: 0x11は読みデータ領域の先頭256Bを共有する。
 # 1要求ずつ完了し、WRITEへ移った時点で未消費READは放棄する（1.35a/1.36c）。
 WRITE_BUF_RANGES = ((SECTOR_BUF, SECTOR_BUF + 256),)
-# 旧2区間の切替（75バイト後）の11Tを維持するための比較位置。
-WRITE_TIMING_BOUNDARY = (WRITE_BUF_RANGES[0][0] + 75) & 255
 WRITE_BUF = WRITE_BUF_RANGES[0][0]
 WRITE_BUF_END = WRITE_BUF_RANGES[-1][1]
 assert sum(hi - lo for lo, hi in WRITE_BUF_RANGES) == 256
@@ -1673,6 +1671,20 @@ def build_subrom(break_write_ack=False,
         a.cp_n(12)
         a.ret()
 
+    a.label("REQUEST_INITIALIZE")
+    a.call("FDC_INIT")
+    a.jp("SUB_REQUEST_RETURN")
+
+    # 1.11a: 独立した03は要求09と同じ1バイトSENDループを使う。
+    # l3-subrom 1.31〜1.33の起動時交換、1.37の12はRESP_ACTIVEの2件経路を維持。
+    a.label("REQUEST_SEND_SECTOR")
+    a.xor_a()
+    a.ld_mem_a(SECTOR_READY)
+    a.ld_hl_imm(SECTOR_BUF)
+    a.ld_a_mem(READ_END_HI)
+    a.ld_d_a()
+    a.ld_e(0)
+
     # 1.36c: 半開区間を1バイトずつ返す。比較は送信後なので開始=終わり
     # でも65536回送る。INC HLの16ビット巡回をそのまま使う。
     a.label("_general_range_send")
@@ -1816,7 +1828,20 @@ def build_subrom(break_write_ack=False,
     if inject_m6ib_b2:
         _emit_m6ib_release_gate("M6IB_B2_BEFORE_FDC_GATE")
     a.im1()
-    # 起動専用SPECIFYをここに展開し、唯一のCALLと末尾分岐を省く。
+    a.call("FDC_INIT")
+    if inject_m6ib_b3:
+        # 状態直交化専用介入。公式起動でa→b順が許されるとは主張しない。
+        # 初期化7 batchを終えた後、通常SEND開始まで停止し、解除後に
+        # 起動専用として保留していたRECVを1回だけ行う。
+        _emit_m6ib_release_gate("M6IB_B3_AFTER_INIT_GATE")
+        a.rst(0x10)
+    if inject_m6ib_b4:
+        # 通常順b→aは完了済み。MAIN_LOOPへ入ってラウンド#0を始める直前。
+        _emit_m6ib_release_gate("M6IB_B4_BEFORE_ROUND0_GATE")
+    a.jp("MAIN_LOOP")
+
+    # 起動と要求00が共有するFDC初期化（sub-rom-entry 1.11a）。
+    a.label("FDC_INIT")
     a.ld_a(0x03); a.rst(0x08)
     a.ld_a(0xDF); a.rst(0x20)
     a.ld_a(0x02); a.rst(0x20)
@@ -1851,17 +1876,7 @@ def build_subrom(break_write_ack=False,
     a.ld_a_e()
     a.dec_a()                         # E=1なら次のドライブ、E=2なら最終batch
     a.jr_z("_boot_init_drive")
-    a.call("FDC_RECALIBRATE")         # ドライブ2、最後のbatch
-    if inject_m6ib_b3:
-        # 状態直交化専用介入。公式起動でa→b順が許されるとは主張しない。
-        # 初期化7 batchを終えた後、通常SEND開始まで停止し、解除後に
-        # 起動専用として保留していたRECVを1回だけ行う。
-        _emit_m6ib_release_gate("M6IB_B3_AFTER_INIT_GATE")
-        a.rst(0x10)
-    if inject_m6ib_b4:
-        # 通常順b→aは完了済み。MAIN_LOOPへ入ってラウンド#0を始める直前。
-        _emit_m6ib_release_gate("M6IB_B4_BEFORE_ROUND0_GATE")
-    a.jp("MAIN_LOOP")
+    a.jp("FDC_RECALIBRATE")           # ドライブ2、最後のbatchから戻る
 
     # ---- HDR_STORE_AND_CHECK: 受け取ったバイト(A)をREQ_HDRへ格納し、
     #      RUN_LEN（runで受け取った通算バイト数）を進める。
@@ -2289,7 +2304,7 @@ def build_subrom(break_write_ack=False,
     a.label("_write_loop")
     a.ld_a_hl()
     a.rst(0x20)
-    a.call("WRITE_NEXT")
+    a.inc_hl()
     a.djnz("_write_loop")
 
     # 第68版訂正: FDCへのTCはIN F8。公式8/8でデータ256件直後・
@@ -2303,9 +2318,10 @@ def build_subrom(break_write_ack=False,
 
     # ---- 第69版・m7bw: window(a)通常要求9種の確定長判定。
     # EXCHANGE3_REQUEST_ACTIVE中はREQ_HDR/RUN_LENの既存2/5/1累積を優先する。
-    # 第70版・m7by: K00列Bは交換#3専用状態で結線するため、この一般表では
-    # 引き続き0。第69版はWRITE種別だけ位置5を専用受信経路へ結線する。
-    # それ以外の表の0も未観測種として完了扱いにしない。
+    # 第70版のK00列Bは交換#3専用状態で結線する。
+    # 第69版はWRITE種別だけ位置5を専用受信経路へ結線する。
+    # 1.11a: 独立した00/03は1件で完了。交換#3の途中の00は上記状態で除外する。
+    # それ以外の表の0は未観測種として完了扱いにしない。
     a.label("WINDOW_RUN_COMPLETE")
     a.ld_a_mem(WINDOW_RUN_HEAD)
     a.ld_e_a()
@@ -2322,7 +2338,7 @@ def build_subrom(break_write_ack=False,
     a.ret()
     a.label("_window_run_lengths")
     for _head in range(0x18):
-        a.data({0x00: 0, 0x02: (0 if restore_request_kind_length6 else
+        a.data({0x00: 1, 0x03: 1, 0x02: (0 if restore_request_kind_length6 else
                              (early_response_after or 5)),
               0x06: 1, 0x07: 1, 0x0B: 5,
               0x0D: 4, 0x0E: 7, REQUEST_KIND_WRITE: 5,
@@ -2618,16 +2634,12 @@ def build_subrom(break_write_ack=False,
     a.ld_mem_a(SECTOR_READY)
     a.jp("IDLE_DISPATCH")
 
-    # 第246版: 連続256バイトを前進する。75バイト後だけ旧区間切替と
-    # 同じ11Tを加える。LD Lは同じ値を再設定し、PIO/FDCの全I/O時刻を保つ。
+    # 連続バッファでは区間切替が不要。旧2区間の時刻合わせを除き8B節約。
+    # WRITE送出の唯一の呼出元にはINC HLを直置きする。
     a.label("WRITE_STORE")
     a.ld_hl_a()
     a.label("WRITE_NEXT")
     a.inc_hl()
-    a.ld_a_l()
-    a.cp_n(WRITE_TIMING_BOUNDARY)
-    a.ret_nz()
-    a.ld_l_n(WRITE_TIMING_BOUNDARY)
     a.ret()
 
     # ---- 第55版・m7aw: 交換#14のREAD準備（共通ルーチン）。
@@ -2995,16 +3007,10 @@ def build_subrom(break_write_ack=False,
     a.label("_idle_atn_check")
     a.and_a(FE_BIT_IDLE_RECV)
     a.jp_nz("RECV_DISPATCH")
-    # 下の読取り＋ORを畳まないと17T短くなる。その17Tを上の確認に充て、
-    # ATNなしのIN/OUT時刻・待ち周期を維持する（7+10T）。
+    # 応答中か否かで同じSEND可否判定へ進むので、重複状態読取りを省く。
     a.label("_idle_response_active")
-    a.ld_a_mem(RESP_ACTIVE)
     a.label("_idle_response_active_flags")
-    a.or_a()
-    # 第227版容量圧縮: SEND待ちの同一判定を通常経路と共有する。
-    a.jr_nz("_idle_dispatch_send_check")
     a.label("_idle_dispatch_generic")
-    # 同じBのbit3は上で既に0と確認済み。再判定では受信へ分岐しない。
     a.label("_idle_dispatch_send_check")
     a.ld_a_b()
     a.and_a(FE_BIT_IDLE_SEND)        # bit1=1なら未確定のSEND分岐(判定方式のみビット化)
@@ -3186,6 +3192,10 @@ def build_subrom(break_write_ack=False,
         # ---- 第69版・m7bw: m7buで終端列が一意だった9種を結線。
         a.label("_recv_dispatch_window_done")
         a.ld_a_mem(WINDOW_RUN_HEAD)
+        a.or_a()
+        a.jp_z("REQUEST_INITIALIZE")
+        a.cp_n(3)
+        a.jp_z("REQUEST_SEND_SECTOR")
         a.cp_n(REQUEST_KIND_WRITE)
         a.jp_z("_recv_dispatch_write_stream")
         a.cp_n(0x0D)
@@ -4021,21 +4031,11 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     fix = {pos: (name, kind) for pos, name, kind in a.fixups}
     # 時間/ゲート検査の命令列を保ち、全メモリ送出中のスタックも増やさない。
     protected = set()
-    # ゲート介入版は空きを確保するため送信・ヘッダ処理を共有化する。
-    # 受信部とゲート直前の判定列は介入版でも時間を変えない。
-    # E2/E3はB5の6バイト介入を置換する腕。同じ共有化・配置規則を使い、
-    # 介入外の差分とフェッチ窓の超過を生まない。
-    measurement_gate = (any(name.startswith("M6IB_B") and name.endswith("_GATE")
-                            for name in a.labels)
-                        or "M6IE_ROUND0_INTERVENTION" in a.labels)
+    # 1.11a: 通常版もSEND・ヘッダ初期化の状態アクセスを共有化する。
+    # RECVと0x16定常受信の命令列・時刻は保護する。
     # 02D5直置き部分は6B固定。JPをJRにすると隣の02DBデータと隙間が衝突する。
     protected_ranges = [("ENTRY_READ_MULTI", "_entry_read_multi_body"),
-                        ("SEND_BOOT_SINGLE_TRACKED", "BOOT_HANDSHAKE"),
-                        ("RECV_BYTE", "SEND_BYTE"),
-                        ("_exchange14_bulk_check", None)]
-    if not measurement_gate:
-        protected_ranges += [("SEND_BYTE", "FDC_TIMEOUT_MARK"),
-                             ("RESET_HDR_RUN", "ACTIVATE_SECTOR_RESPONSE")]
+                        ("RECV_BYTE", "SEND_BYTE")]
     for start, end in protected_ranges:
         if start in a.labels:
             lo = a.labels[start]
@@ -4114,7 +4114,8 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
         lo, hi = a.labels[start], a.labels[end]
         atomic_sizes[lo] = sum(len(r[4]) for r in records if lo <= r[0] < hi)
     if "_exchange14_bulk_check" in a.labels:
-        atomic_sizes[a.labels["_exchange14_bulk_check"]] = 12
+        lo = a.labels["_exchange14_bulk_check"]
+        atomic_sizes[lo] = sum(len(r[4]) for r in records if lo <= r[0] < lo + 12)
     # RSTの後ろの5バイトへ、他からのフォールスルーが無い小ルーチンを収める。
     # IRQはRETI込み6B。003E..0044へ7Bの待ちを置き、0045を空ける。
     packed = {}
@@ -4126,7 +4127,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                             ("FDC_OUT_THEN_N1", 0x1B, "_exchange14_bulk_check"
                              if "_exchange14_bulk_check" in a.labels and
                              a.labels["_exchange14_bulk_check"] < a.labels["SUB_REQUEST_RETURN"]
-                             else "_general_range_send")):
+                             else "REQUEST_INITIALIZE")):
         lo, hi = a.labels[name], a.labels[end]
         group = [r for r in records if lo <= r[0] < hi]
         if sum(len(r[4]) for r in group) <= (7 if slot == 0x3E else 5):
@@ -4147,8 +4148,11 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # 受信の命令列は動かさず、命令や内部ラベルの再配置規則も通常と同じ。
     movable = []
     # 第238版: 独立した送信・256バイト読取りも固定入口前の空白へ収める。
+    # 1.11a: FDC初期化と00の復帰も独立片として配置する。
     # 第244版: 表・複数READ本体・FDC待ち・バルク開始の独立片を空白へ置く。
-    for start, end in (("_general_read_request", "ENTRY_READ"),
+    for start, end in (("FDC_INIT", "HDR_STORE_AND_CHECK"),
+                       ("REQUEST_INITIALIZE", "REQUEST_SEND_SECTOR"),
+                       ("_general_read_request", "ENTRY_READ"),
                        ("_window_run_lengths", "_general_load_run"),
                        ("_entry_read_multi_body", "ENTRY_SEND_PAIR"),
                        ("FDC_WAIT", "FDC_SENSE_INT"),
@@ -4193,6 +4197,7 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # B123容量圧縮: 固定入口へ本体を直接置けるものはJP中継を省く。
     # 送受信・状態・FDCのRST中継は残す。割込み本体だけは0038へ直置きする。
     # 通常送出の時刻はsubrom_atn_selftestの全I/O照合で固定する。
+    # 1.11aの基準は状態アクセス共有化・アイドル重複判定削除後のもの。
     inline_groups = {}
     for start, end in (("ENTRY_UNIT_HEAD", "ENTRY_READ_MULTI"),
                        ("ENTRY_READ_MULTI", "_entry_read_multi_body"),
@@ -4217,28 +4222,29 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                 if not candidate:
                     movable.remove(candidate)
         inline_groups[start] = sorted(group, key=lambda r: r[0])
-    # B132: RET/JPで閉じた独立片だけを並べ替え、固定入口前の空白と
+    # 1.11a: RET/JPで閉じた独立片だけを並べ替え、固定入口前の空白と
     # 長距離分岐を減らす。受信・通常送出の保護区間内の命令順は保つ。
     # RECALIBRATEの直後をSENSE INTにし、後段で末尾分岐を取り除く。
     ordered = []
     selected = []
     for start, end in (
-            ("_recv_dispatch_write_stream", "_bulk_read_do"),
-            ("FDC_SENSE_DRIVE_STATUS", "FDC_SEEK"),
-            ("RESET_HDR_RUN", "ACTIVATE_SECTOR_RESPONSE"),
-            ("_read_request_decode", "_recv_dispatch_write_stream"),
-            ("_bulk_read_do", "_bulk_read_entry_0"),
-            ("FDC_READ_SECTORS", "FDC_OUT_EOT_GPL_DTL"),
-            ("WINDOW_RUN_COMPLETE", "_window_run_lengths"),
-            ("FDC_OUT_EOT_GPL_DTL", "RESET_HDR_RUN"),
-            ("FDC_RECALIBRATE", "FDC_SENSE_DRIVE_STATUS"),
-            ("FDC_SENSE_INT", "FDC_RECALIBRATE"),
-            ("FDC_SEEK", "_seek_sense_f7_shared"),
-            ("_observed_request_table", "MAIN_LOOP"),
-            ("HDR_STORE_AND_CHECK", "ENTRY_F7"),
-            ("_bulk_read_entry_0", "FDC_READ_SECTORS"),
-            ("_general_load_run", "_general_transfer_end"),
-            ("FDC_WRITE_SECTOR", "WINDOW_RUN_COMPLETE"),
+            ('_read_request_decode', '_recv_dispatch_write_stream'),
+            ('_bulk_read_entry_0', 'FDC_READ_SECTORS'),
+            ('HDR_STORE_AND_CHECK', 'ENTRY_F7'),
+            ('FDC_READ_SECTORS', 'FDC_OUT_EOT_GPL_DTL'),
+            ('REQUEST_SEND_SECTOR', 'SEND_BOOT_SINGLE_TRACKED'),
+            ('_general_load_run', '_general_transfer_end'),
+            ('FDC_SENSE_DRIVE_STATUS', 'FDC_SEEK'),
+            ('FDC_SEEK', '_seek_sense_f7_shared'),
+            ('FDC_RECALIBRATE', 'FDC_SENSE_DRIVE_STATUS'),
+            ('FDC_SENSE_INT', 'FDC_RECALIBRATE'),
+            ('WINDOW_RUN_COMPLETE', '_window_run_lengths'),
+            ('_observed_request_table', 'MAIN_LOOP'),
+            ('_recv_dispatch_write_stream', '_bulk_read_do'),
+            ('_bulk_read_do', '_bulk_read_entry_0'),
+            ('FDC_OUT_EOT_GPL_DTL', 'RESET_HDR_RUN'),
+            ('FDC_WRITE_SECTOR', 'WINDOW_RUN_COMPLETE'),
+            ('RESET_HDR_RUN', 'ACTIVATE_SECTOR_RESPONSE'),
     ):
         if start not in a.labels or end not in a.labels:
             continue  # 旧ディスパッチ等の故障注入版にはない片
