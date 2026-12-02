@@ -620,6 +620,7 @@ class Asm:
     # ---- 命令 ----
     def ex_sp_hl(self): self.db(0xE3)
     def ld_e_hl(self): self.db(0x5E)
+    def ld_l_hl(self): self.db(0x6E)
     def bit0_d(self): self.db(0xCB, 0x42)
     def bit6_e(self): self.db(0xCB, 0x73)
     def res6_e(self): self.db(0xCB, 0xB3)
@@ -781,6 +782,7 @@ class Asm:
 _ASM_TEMPLATES = {
     "ex_sp_hl": lambda: "EX (SP),HL",
     "ld_e_hl": lambda: "LD E,(HL)",
+    "ld_l_hl": lambda: "LD L,(HL)",
     "bit0_d": lambda: "BIT 0,D",
     "bit6_e": lambda: "BIT 6,E",
     "res6_e": lambda: "RES 6,E",
@@ -1675,6 +1677,22 @@ def build_subrom(break_write_ack=False,
     a.call("FDC_INIT")
     a.jp("SUB_REQUEST_RETURN")
 
+    # sub-rom-entry 1.11b: RAMだけを実メモリ送信へ分ける。
+    # ROM側はl3-subrom 1.24の観測表と3節の既存ST3 fallbackを維持する。
+    a.label("REQUEST_SEND_MEMORY")
+    a.ld_hl_imm(REQ_HDR + 1)
+    a.ld_a_hl()
+    a.ld_d_a()
+    a.and_a(0xC0)
+    a.cp_n(0x40)
+    a.jp_nz("_recv_dispatch_run_done")
+    a.inc_hl(); a.ld_e_hl()            # DE=開始番地（上位先行）
+    a.inc_hl(); a.ld_a_hl()
+    a.inc_hl(); a.ld_l_hl(); a.ld_h_a() # HL=長さ（上位先行）
+    a.add_hl_de()
+    a.ex_de_hl()                       # HL=開始、DE=開始+長さ
+    a.jp("_general_range_check")       # 長さ0も既存の終端比較で送信なしにする
+
     # 1.11a: 独立した03は要求09と同じ1バイトSENDループを使う。
     # l3-subrom 1.31〜1.33の起動時交換、1.37の12はRESP_ACTIVEの2件経路を維持。
     a.label("REQUEST_SEND_SECTOR")
@@ -1691,6 +1709,7 @@ def build_subrom(break_write_ack=False,
     a.ld_a_hl()
     a.rst(0x18)               # 第237版: 1バイトにつきOUT $FDは1回
     a.inc_hl()
+    a.label("_general_range_check")
     a.or_a()                           # SBCの借りを消し、HLと終端を比較する
     a.sbc_hl_de()
     a.add_hl_de()                      # 比較前の番地を復元（Zは維持）
@@ -1895,7 +1914,7 @@ def build_subrom(break_write_ack=False,
     a.label("HDR_STORE_AND_CHECK")
     # 第241版: 通常受信はヘッダと受信窓だけを更新する。
     # 0x11本体は別経路へ直接格納し、ゲーム領域や起動バルクには書かない。
-    a.push_bc()
+    # 両呼出元は次の受信/要求処理でBCを設定し直す。退避は不要。
     a.ld_c_a()
     a.ld_hl_mem(WINDOW_RUN_POS)       # L=位置、H=先頭（連続2バイト）
     a.ld_a_l()
@@ -1918,7 +1937,6 @@ def build_subrom(break_write_ack=False,
     a.ld_h_n(REQ_HDR >> 8)
     a.ld_hl_c()
     a.label("_hdr_store_skip")
-    a.pop_bc()                        # 呼び出し元のBCを復元
     a.ld_a_mem(RUN_LEN)
     a.inc_a()
     a.ret_z()                          # RAM上は0xFFで飽和。呼出元は戻りA/Fを使わない
@@ -2147,7 +2165,9 @@ def build_subrom(break_write_ack=False,
     #      呼び出しをまたいでも壊れない。 ----
     a.label("FDC_RECALIBRATE")
     a.ld_a(0x07); a.rst(0x08)   # クリア後にコマンド送出
-    a.ld_a_e(); a.rst(0x20)       # unit=E(ドライブ番号), head=0
+    a.ld_a_e()
+    a.label("_fdc_seek_last_parameter")
+    a.rst(0x20)                     # RECALIBRATEのunit / SEEKのシリンダ
     # 第70版・m7by容量圧縮: 末尾call+retはcalleeへのJPと同じ戻り先になる。
     a.jr("FDC_SENSE_INT")
 
@@ -2187,9 +2207,8 @@ def build_subrom(break_write_ack=False,
         a.ld_mem_a(REQ_UNIT_HEAD)
     a.ld_a(0x0F); a.rst(0x08)   # クリア後にコマンド送出
     a.ld_a_e(); a.rst(0x20)       # unit=E(ドライブ番号), head=0
-    a.pop_af();  a.rst(0x20)      # 目的シリンダ
-    # 第70版・m7by容量圧縮: FDC_RECALIBRATEと同じ末尾呼び出し最適化。
-    a.jr("FDC_SENSE_INT")
+    a.pop_af()
+    a.jr("_fdc_seek_last_parameter")  # 最後のパラメータとSENSE INTを共有
 
     # ---- m7fv容量圧縮（候補C1）: SEEK→SENSE DRIVE STATUS→単発F7の4命令
     #      （ld_e(0x00); call FDC_SEEK; call FDC_SENSE_DRIVE_STATUS;
@@ -2406,7 +2425,7 @@ def build_subrom(break_write_ack=False,
     a.call("SEND_BUFFER_PAIR")         # 読み応答と同じ送信手順、HLは2進む
     a.jr("_general_load_check")
     a.label("_general_load_byte")
-    a.call("RECV_BYTE")
+    a.rst(0x10)
     a.ld_hl_a()
     a.inc_hl()
     a.ld_a_b()
@@ -2595,9 +2614,12 @@ def build_subrom(break_write_ack=False,
     a.label("_write_recv_pair")
     a.out_imm(0xFF, PH_RECV_START_SET)
     a.call("RECV_FIRST_ARMED")
-    a.call("WRITE_STORE")               # 対の1件目
+    a.ld_hl_a()
+    a.label("_write_store_first_advance")
+    a.inc_hl()                         # 2命令の直置きはCALLより小さい
     a.in_port(P_PIO_A)
-    a.call("WRITE_STORE")               # 対の2件目（受理解除後のラッチ）
+    a.ld_hl_a()
+    a.inc_hl()                         # 対の2件目（受理解除後のラッチ）
     a.out_imm(0xFF, PH_RECV_ACK_CLR)     # 2件をまとめて完了
     a.djnz("_write_recv_pair")
     # 128組完了時は直下のWRITE処理へフォールスルーする。
@@ -2633,14 +2655,6 @@ def build_subrom(break_write_ack=False,
     a.xor_a()
     a.ld_mem_a(SECTOR_READY)
     a.jp("IDLE_DISPATCH")
-
-    # 連続バッファでは区間切替が不要。旧2区間の時刻合わせを除き8B節約。
-    # WRITE送出の唯一の呼出元にはINC HLを直置きする。
-    a.label("WRITE_STORE")
-    a.ld_hl_a()
-    a.label("WRITE_NEXT")
-    a.inc_hl()
-    a.ret()
 
     # ---- 第55版・m7aw: 交換#14のREAD準備（共通ルーチン）。
     #      引数: HL = 6バイトエントリ(c_pos, r_pos, sectors, dest_lo,
@@ -3209,6 +3223,8 @@ def build_subrom(break_write_ack=False,
         # 取り違えて256バイトを送るため、応答せずアイドルへ戻す。
         a.cp_n(0x14)
         a.jr_z("_write_prefix_response")  # 近距離分岐で容量を節約
+        a.cp_n(0x0B)
+        a.jp_z("REQUEST_SEND_MEMORY")
         a.cp_n(0x02)
         a.jr_nz("_recv_dispatch_run_done")
         if early_response_after is not None:
@@ -3252,11 +3268,9 @@ def build_subrom(break_write_ack=False,
         a.ld_a_mem(EXCHANGE3_REQUEST_ACTIVE)
         a.or_a()
         a.jr_nz("_response_pending_idle_end")
-        # 第44版1.34節: 三組目のREAD対完了後に来る交換#14の12件要求だけを
-        # 高速バルク入口へ接続する。要求値には触れず、観測済み交換順序と
-        # run長だけで限定する。
-        a.call("_exchange14_bulk_check")
-        a.jp_z("BULK_SEND")
+        # 1.11b容量圧縮: 直前の各受信後に同じ判定を済ませている。
+        # poll/run終了・window完了のどちらもRUN_LEN/段階値を変えないため、
+        # ここでBULK_SENDへ分岐できる経路はない（交換#3中は上で戻る）。
         a.ld_a_mem(SECTOR_READY)
         a.or_a()
         a.jr_nz("_recv_dispatch_maybe_exchange4")  # 同上
@@ -3455,7 +3469,7 @@ def build_subrom(break_write_ack=False,
         a.label("_post_read_received_06")
         # この0x06は汎用応答表を通らない。次のWRITEの前置Sとして保持する。
         a.ld_mem_a(WRITE_LAST_S)
-        a.ld_a(0x12)
+        a.rlca()                        # 受付済み06→12。後段でフラグを再設定する
         a.ld_mem_a(POST_BULK_ACTIVE)
         a.ld_mem_a(DATA_RESPONSE_CLOSED)
         a.jp("_exchange3_status_response")
@@ -4031,11 +4045,10 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     fix = {pos: (name, kind) for pos, name, kind in a.fixups}
     # 時間/ゲート検査の命令列を保ち、全メモリ送出中のスタックも増やさない。
     protected = set()
-    # 1.11a: 通常版もSEND・ヘッダ初期化の状態アクセスを共有化する。
-    # RECVと0x16定常受信の命令列・時刻は保護する。
+    # 1.11b: SEND・ヘッダ初期化に加え、RECVのフェーズ出力も共有化する。
+    # RECV/0x16はI/O値・順序を維持し、共有入口ぶん内部時間が増える。
     # 02D5直置き部分は6B固定。JPをJRにすると隣の02DBデータと隙間が衝突する。
-    protected_ranges = [("ENTRY_READ_MULTI", "_entry_read_multi_body"),
-                        ("RECV_BYTE", "SEND_BYTE")]
+    protected_ranges = [("ENTRY_READ_MULTI", "_entry_read_multi_body")]
     for start, end in protected_ranges:
         if start in a.labels:
             lo = a.labels[start]
@@ -4148,10 +4161,9 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
     # 受信の命令列は動かさず、命令や内部ラベルの再配置規則も通常と同じ。
     movable = []
     # 第238版: 独立した送信・256バイト読取りも固定入口前の空白へ収める。
-    # 1.11a: FDC初期化と00の復帰も独立片として配置する。
+    # 1.11a: FDC初期化も独立片として配置する。
     # 第244版: 表・複数READ本体・FDC待ち・バルク開始の独立片を空白へ置く。
     for start, end in (("FDC_INIT", "HDR_STORE_AND_CHECK"),
-                       ("REQUEST_INITIALIZE", "REQUEST_SEND_SECTOR"),
                        ("_general_read_request", "ENTRY_READ"),
                        ("_window_run_lengths", "_general_load_run"),
                        ("_entry_read_multi_body", "ENTRY_SEND_PAIR"),
@@ -4224,27 +4236,27 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
         inline_groups[start] = sorted(group, key=lambda r: r[0])
     # 1.11a: RET/JPで閉じた独立片だけを並べ替え、固定入口前の空白と
     # 長距離分岐を減らす。受信・通常送出の保護区間内の命令順は保つ。
-    # RECALIBRATEの直後をSENSE INTにし、後段で末尾分岐を取り除く。
+    # 1.11b: 最後のFDCパラメータ共有と穴の組合せ充填に合わせた配置。
     ordered = []
     selected = []
     for start, end in (
-            ('_read_request_decode', '_recv_dispatch_write_stream'),
-            ('_bulk_read_entry_0', 'FDC_READ_SECTORS'),
-            ('HDR_STORE_AND_CHECK', 'ENTRY_F7'),
-            ('FDC_READ_SECTORS', 'FDC_OUT_EOT_GPL_DTL'),
-            ('REQUEST_SEND_SECTOR', 'SEND_BOOT_SINGLE_TRACKED'),
-            ('_general_load_run', '_general_transfer_end'),
-            ('FDC_SENSE_DRIVE_STATUS', 'FDC_SEEK'),
-            ('FDC_SEEK', '_seek_sense_f7_shared'),
             ('FDC_RECALIBRATE', 'FDC_SENSE_DRIVE_STATUS'),
-            ('FDC_SENSE_INT', 'FDC_RECALIBRATE'),
+            ('FDC_SEEK', '_seek_sense_f7_shared'),
+            ('_bulk_read_entry_0', 'FDC_READ_SECTORS'),
+            ('REQUEST_SEND_SECTOR', 'SEND_BOOT_SINGLE_TRACKED'),
             ('WINDOW_RUN_COMPLETE', '_window_run_lengths'),
-            ('_observed_request_table', 'MAIN_LOOP'),
-            ('_recv_dispatch_write_stream', '_bulk_read_do'),
-            ('_bulk_read_do', '_bulk_read_entry_0'),
-            ('FDC_OUT_EOT_GPL_DTL', 'RESET_HDR_RUN'),
-            ('FDC_WRITE_SECTOR', 'WINDOW_RUN_COMPLETE'),
+            ('_general_load_run', '_general_transfer_end'),
             ('RESET_HDR_RUN', 'ACTIVATE_SECTOR_RESPONSE'),
+            ('FDC_OUT_EOT_GPL_DTL', 'RESET_HDR_RUN'),
+            ('_bulk_read_do', '_bulk_read_entry_0'),
+            ('FDC_WRITE_SECTOR', 'WINDOW_RUN_COMPLETE'),
+            ('_observed_request_table', 'MAIN_LOOP'),
+            ('FDC_READ_SECTORS', 'FDC_OUT_EOT_GPL_DTL'),
+            ('FDC_SENSE_DRIVE_STATUS', 'FDC_SEEK'),
+            ('_read_request_decode', '_recv_dispatch_write_stream'),
+            ('_recv_dispatch_write_stream', '_bulk_read_do'),
+            ('FDC_SENSE_INT', 'FDC_RECALIBRATE'),
+            ('HDR_STORE_AND_CHECK', 'ENTRY_F7'),
     ):
         if start not in a.labels or end not in a.labels:
             continue  # 旧ディスパッチ等の故障注入版にはない片
@@ -4378,11 +4390,19 @@ def pin_entries(a, extra_hole_candidates=False, small_first=False):
                                 and "," not in previous_main_text))
                 if not terminal:
                     b.jr(skip)
+                # 最大の片から詰めるだけでは、例えば14Bの穴へ12Bを置き、
+                # 7B×2を残す。独立片の組合せで空白を最小化する。
+                fits = {0: []}
                 for group in sorted(remaining, key=group_size, reverse=True):
-                    if group_size(group) <= addr - b.pc:
-                        for item in group:
-                            emit_record(item)
-                        remaining.remove(group)
+                    size = group_size(group)
+                    for filled, chosen in list(fits.items()):
+                        total = filled + size
+                        if total <= addr - b.pc and total not in fits:
+                            fits[total] = chosen + [group]
+                for group in fits[max(fits)]:
+                    for item in group:
+                        emit_record(item)
+                    remaining.remove(group)
                 while b.pc < addr:
                     b.data(0); padding += 1
                 entry(addr)

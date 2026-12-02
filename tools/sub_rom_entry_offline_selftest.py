@@ -14,8 +14,8 @@ class CPU(BaseCPU):
 
     def push(self, value):
         super().push(value)
-        CPU.lowest_sp = min(CPU.lowest_sp, self.sp)
         assert self.sp >= sub.STACK - sub.STACK_REQUIRED
+        CPU.lowest_sp = min(CPU.lowest_sp, self.sp)
 
 
 class FDC:
@@ -382,6 +382,58 @@ def check_initialize_and_send(rom, labels):
         assert peer.data == ([] if request == 0 else list(range(256)))
 
 
+def check_memory_send(rom, labels):
+    # 1.11b: 番地・長さは上位先行。FDとDAV/ACKを独立に数え、
+    # ページごとにも異なる自作パターンで番地/長さの取り違えを検出する。
+    for address, length in ((0x5000, 0x400), (0x4000, 1), (0x40FF, 0x102),
+                            (0x7FFF, 1), (0x5000, 0)):
+        for delay in (0, 7):
+            peer = RequestPeer([0x0B, address >> 8, address & 255,
+                                length >> 8, length & 255], delay=delay)
+            cpu = CPU(rom, peer)
+            pattern = bytes((i * 73 + (i >> 8) * 19 + 37) & 255
+                            for i in range(length))
+            cpu.mem[address:address + length] = pattern
+            cpu.run(labels['RECV_DISPATCH'], labels['SUB_REQUEST_RETURN'], limit=1000000)
+            assert not peer.request and not peer.fdc.commands
+            assert bytes(peer.data) == pattern, '0BのRAM内容が一致しない'
+            assert len(peer.data) == peer.handshakes == peer.completed == length
+            assert sum(p == 0xFD for p, _ in cpu.outputs) == length
+            cpu.run(labels['SUB_REQUEST_RETURN'], labels['_request_wait_atn'])
+            assert cpu.sp == sub.STACK
+            # 続く無応答要求も受け付ける。
+            cpu.io = following = RequestPeer([0x17, 1])
+            cpu.run(labels['_request_wait_atn'], labels['IDLE_DISPATCH'])
+            assert not following.request and not following.data
+            assert cpu.mem[sub.LOGICAL_TRACK_FLAGS] == 1
+
+    # 公開00EDからの0Bも同じ送信を行い、呼出元へ戻る。
+    peer = RequestPeer([0x50, 0, 4, 0])
+    cpu = CPU(rom, peer)
+    pattern = bytes((i * 73 + (i >> 8) * 19 + 37) & 255 for i in range(1024))
+    cpu.mem[0x5000:0x5400] = pattern
+    cpu.r[7] = 0x0B
+    cpu.push(0x7000)
+    cpu.run(0xED, 0x7000, limit=1000000)
+    assert bytes(peer.data) == pattern and peer.handshakes == peer.completed == 1024
+    assert not peer.request and not peer.fdc.commands
+    assert cpu.sp == sub.STACK and cpu.mem[sub.ENTRY_REQUEST_ACTIVE] == 0
+
+    # ROMの観測表（l3-subrom 1.24）と表外のST3 fallbackを維持する。
+    # 3FFF/8000もRAMの範囲判定に混入しないこと。
+    for address, value, sense in ((0x075F, 0x77, False), (0x07EF, 0xEF, False),
+                                  (0x07EE, 0, False), (0x0700, 0x38, True),
+                                  (0x3FFF, 0x38, True), (0x8000, 0x38, True)):
+        peer = RequestPeer([0x0B, address >> 8, address & 255, 0, 1])
+        cpu = CPU(rom, peer)
+        cpu.run(labels['RECV_DISPATCH'], labels['IDLE_DISPATCH'])
+        cpu.run(labels['SEND_DISPATCH'], labels['REQUEST_DONE'])
+        assert not peer.request
+        assert peer.data == [value]
+        assert peer.handshakes == peer.completed == 1
+        assert peer.fdc.commands == ([[4, address & 1]] if sense else [])
+
+
 def check_request_faults(rom, labels):
     for label, old, new in (('REQUEST_INITIALIZE', 0xCD, 0x00),
                              ('_general_range_send', 0x7E, 0xAF)):
@@ -398,6 +450,16 @@ def check_request_faults(rom, labels):
             pass
         else:
             raise AssertionError(f'要求の故障を検出できない: {label}')
+    broken = bytearray(rom)
+    site = labels['_general_range_send']
+    assert broken[site] == 0x7E
+    broken[site] = 0xAF  # RAM読取りをXOR Aへ替えて0を送る故障。
+    try:
+        check_memory_send(broken, labels)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('0BのRAM読取り故障を検出できない')
 
 
 def main():
@@ -434,6 +496,7 @@ def main():
     else:
         raise AssertionError('00C1の旧復帰経路の故障を検出できない')
     check_initialize_and_send(rom, labels)
+    check_memory_send(rom, labels)
     check_request_faults(rom, labels)
     check_multi(rom)
     check_pair(rom)
@@ -487,7 +550,7 @@ def main():
         assert peer.commands == [[15, 0, track >> 1], [8], [4, 0],
                                  [0x46, (track & 1) * 4, track >> 1,
                                   track & 1, 3, 1, 16, 14, 255]]
-    print(f'PASS: 00共通初期化/無応答/後続要求・03単発送信/読込量/故障検出・002A復帰・040E全65536組/故障検出・0045結果7バイト・既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
+    print(f'PASS: 0B RAM1024バイト/FD1024回/単発送信/故障検出/ROM応答維持・00共通初期化/無応答/後続要求・03単発送信/読込量/故障検出・002A復帰・040E全65536組/故障検出・0045結果7バイト・既存固定入口・SEEK 1536条件・F8故障検出・048F/02D5合成読出し・077B連続送出（{used}/2048B、最低SP={CPU.lowest_sp:04X}）')
 
 
 if __name__ == '__main__':

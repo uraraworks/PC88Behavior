@@ -383,19 +383,18 @@ def request12(rom, labels, length, cut=None, delay=0, first_ack=False,
 
 
 def check_normal_timing(rom, labels):
-    # 1.11a実装後の要求12受付後〜完送までの全IN/OUT (T数, 命令, ポート, 値)。
-    # 変更前と値・順序は全件一致。アイドルの冗長状態読取り除去とSEND末尾の
-    # 状態アクセス共有化で時刻だけ変更。遅延0は1組7T短縮、遅延7は待ちの
-    # アイドル反復分も短縮（詳細はsub-rom-entry 1.11a）。
+    # 1.11b実装後の要求12受付後〜完送までの全IN/OUT (T数, 命令, ポート, 値)。
+    # 変更前と全I/O値・順序を照合済み。SEND_BUFFER_PAIR内の077B入口回避JRが
+    # 再配置で不要になり、遅延0/7とも1組12T短縮（sub-rom-entry 1.11b）。
     expected = {
-        (256, 0): (144492, '5985e6fbe9f8786b15d29d2d42a78be16a331a78c8c9af7ed9cbe3f4ce8dcef9'),
-        (256, 7): (194022, '5adec3065ceb1a1374e9c878bce96779943a2023838ce0e4dcf48c9a5473d96b'),
-        (512, 0): (287596, '82ce88ed1b7458b7521deced052600683c0527225e4bf8a36b9a6ae287624817'),
-        (512, 7): (387046, '4d233349957d09bf9234105df117690f7052a05f291874caf1bf84478a2b6776'),
-        (1792, 0): (1003116, '905cbac9cfc97b6b6ed388218bfd90167285612c02baadb2e09a31a0b1719d6b'),
-        (1792, 7): (1352166, 'd033d6802ea3a1650f07a4df6f3e1362784541a4ef80c0b12334cb941c4b67f4'),
-        (4096, 0): (2291052, '032e14b9c5508148a350a709881aaaf76eed3e786bd24a3423d783cbebd152b1'),
-        (4096, 7): (3089382, '82b4ca62fcdda45ca6f86be4e856ea1e5f2d0173f9940009e815fcb556675001'),
+        (256, 0): (142956, '384d3e73ea8aa8eed8900fd1e2d54a68facf5104a6facba6c93a1d9daf2c8986'),
+        (256, 7): (192486, '0fd16256937451b0e024df4f658f9ba23986d80a8b6ad8291bed9482902c7c24'),
+        (512, 0): (284524, '43044d05762113b53f26e5496b32419b096aeaef4e2efc7d004e92961a60add8'),
+        (512, 7): (383974, '1ec60bb487ea01060c93af1e9e69abdcff3427aba9bb185e903de68825b5eb7f'),
+        (1792, 0): (992364, '7300f06f62151f255ffafb2988b39720ad660835b8167be2ff70d19ca2bcf83c'),
+        (1792, 7): (1341414, 'e5d91532c76da17c2d091bb9793782c4789dfc8d593aa1a7fdab84c3b67a9cab'),
+        (4096, 0): (2266476, 'd1b78b4af3710b4be610ddbea15dad1f30245b297ed7de4e3a9c9779a4aa9269'),
+        (4096, 7): (3064806, '474156ca34d0dbcc6241bc9409c9b3aa40e033511150be8147ee2d1874212355'),
     }
     for (length, delay), (total, digest) in expected.items():
         cpu = request12(rom, labels, length, delay=delay, receive=False)

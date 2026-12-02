@@ -169,10 +169,10 @@ def main(fault=None):
                 pc = labels['_recv_dispatch_write_stream']
                 rom[pc + 1:pc + 3] = bytes((0x0B, 0x7F))
             else:
-                pc = labels['WRITE_NEXT'] + 1
-                assert rom[pc] == 0xC9
-                # 受信時のFはNZ。RET NZは同じ場所へ戻り、1回1Tだけ遅い。
-                rom[pc] = 0xC0
+                pc = labels['_write_store_first_advance']
+                assert rom[pc] == 0x23
+                # 対の1件目は常に偶数番地。INC Lでも番地は同じだが2T短い。
+                rom[pc] = 0x2C
     # 配置の仕様を実装定数と独立に固定し、固定入口と分離する。
     slots = list(range(0x5000, 0x5100))
     assert sub.HDR_PTR == 0x7F80 and sub.REQ_HDR == 0x7FB0
@@ -189,7 +189,8 @@ def main(fault=None):
             cpu = CheckedCPU(rom, peer)
             cpu.mem[0x4000:0x7F00] = payload(0x3F00)
             before = bytes(cpu.mem[0x4000:0x7F00])
-            cpu.run(0xC1, labels['_general_read_request'])
+            # RECVのフェーズ出力共有化で1バイトあたりの内部命令数が増える。
+            cpu.run(0xC1, labels['_general_read_request'], limit=2000000)
             assert not peer.data and peer.reads == len(request) + 5
             assert cpu.mem[sub.REQ_HDR + 1:sub.REQ_HDR + 5] == bytes(following[1:])
             expected = bytearray(before)
@@ -208,7 +209,7 @@ def main(fault=None):
         request += [0x0C] + word(addr) + word(count) + list(payload(count))
     peer = Peer(request + [2, 1, 0, 2, 3])
     cpu = CheckedCPU(rom, peer)
-    cpu.run(0xC1, labels['_general_read_request'])
+    cpu.run(0xC1, labels['_general_read_request'], limit=2000000)
     assert not peer.data and peer.reads == len(request) + 5
     assert cpu.mem[0x6000:0x6200] == payload(512)
     assert cpu.mem[0x6F80:0x7E80] == payload(3840)
@@ -272,9 +273,9 @@ def main(fault=None):
             assert cpu.min_sp >= sub.STACK - sub.STACK_REQUIRED
             assert cpu.mem[sub.WINDOW_RUN_POS] == 0
             assert cpu.mem[sub.SECTOR_READY] == cpu.mem[sub.RESP_ACTIVE] == 0
-            # 1.11a: 変更前の自作ROMと全I/Oの値・順序を照合済み。
-            # 旧2区間の時刻合わせ撤去、状態アクセス共通化、00/03振分けと
-            # 配置変更によりWRITE全体は変更前より各11560T短縮。
+            # 1.11b: 変更前の自作ROMと全I/Oの値・順序を照合済み。
+            # RECVのフェーズ出力共有化、WRITE_STORE直置き、ヘッダBC退避削除、
+            # SEEK末尾共有と再配置を合計し、WRITE全体は各36951T増加。
             io_digest = {
                 0: '8a2f8504368a56db903f822e7750cd674f89b1cc88525d7740e774980224ceac',
                 1: 'be3e6db290dffbd53f155ae179e4bb325dd2d914dd8b845d7cbefece37fdd402',
@@ -282,10 +283,10 @@ def main(fault=None):
             assert hashlib.sha256(json.dumps([e[1:] for e in cpu.events]).encode()).hexdigest() == io_digest
             # 新配置の全I/O時刻も固定し、後段の遅延故障検査を維持する。
             total, digest = {
-                (0, 0): (243876, '8bb9ff8107665b3a282d539cdec95f924465a41d202abb82eb0b2a76190a4152'),
-                (0, 6): (243872, 'bd51e972a0ac55119277798b2174401275aee863c9c4fecd0c8aafcae21a3b24'),
-                (1, 1): (243876, '0e9bb54bc59d18b5382d9748aee8912f88d4d0f5ae2277a43ddaa9e9acee7440'),
-                (1, 6): (243872, '2d06a5048fa472ae4386e4d1572f4f53d8e7bba9e86dc9dd83cacbd3d8223ce4'),
+                (0, 0): (280827, 'c0511c107af9e3379bcbe43943dcc3da4388b3e14fff76128b0c3688cdeb5938'),
+                (0, 6): (280823, '26405be1c095db80a50fe4828b73bd56dc8680b21a028f52c02146605b9899f1'),
+                (1, 1): (280827, 'c06c0ca52dac6c26c0b3ea6b19f52695b5d472dd7c4b726f0c654c8778b2f038'),
+                (1, 6): (280823, '1f4791c81790ecfda53a426e205f296f006ebd1089ebe353ee00b805de3c6b92'),
             }[drive, previous]
             assert cpu.tstates == total
             assert hashlib.sha256(json.dumps(cpu.events).encode()).hexdigest() == digest
